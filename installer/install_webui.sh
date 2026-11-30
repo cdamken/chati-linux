@@ -238,6 +238,12 @@ upgrade_webui() {
     else
         log "OpenWebUI installed/upgraded: ${before:-none} → ${after:-unknown}"
         log "If anything misbehaves: 'install_webui.sh restore' brings back the pre-upgrade state."
+        # An OpenWebUI version jump ships a new frontend, but the browser caches a
+        # service worker from the old one and keeps showing the OLD interface until
+        # it's cleared. Only say this when upgrading FROM an existing version.
+        if [[ -n "$before" && "$before" != "$after" ]]; then
+            log "If the UI still looks like the old version, force-reload the page (Ctrl/Cmd+Shift+R) or clear this site's data — the cached service worker changed between versions."
+        fi
     fi
     return 0
 }

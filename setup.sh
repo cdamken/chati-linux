@@ -40,6 +40,9 @@ REMOVE_WEBUI=0
 REMOVE_SEARXNG=0
 ASSUME_YES=0
 UPDATE_MODE=0                    # 1 for --update: re-apply respecting the installed profile
+APPLY_SERVICES=1                 # 1: start/upgrade the stack (Ollama, model, SearXNG, OpenWebUI).
+                                 # A plain install does. A --update is code-only (0) unless --services.
+SERVICES_EXPLICIT=0              # set to 1 when the user passes --services
 FORCE_WEBUI=0                    # 1 for --force-webui: reinstall the OpenWebUI venv from scratch
 MODEL_EXPLICIT=0                 # set to 1 when the user forces --model
 CHAT_MODEL="$DEFAULT_CHAT_MODEL"
@@ -157,9 +160,12 @@ OpenWebUI browser app, and a local SearXNG for /web — all started.
   ./setup.sh --extra-models  ALSO pull the big dense pair gemma4:31b + the qat
                              chat model (~34 GB) for a multi-host pool; off by default
   ./setup.sh --force-models  pull the big dense pair even on a low-memory box
-  ./setup.sh --update        re-apply over an existing install, respecting its
-                             profile (touches OpenWebUI/SearXNG only if already
-                             installed; no heavy reinstalls). Run by `chati --upgrade`.
+  ./setup.sh --update        CODE-ONLY re-apply: new chati code, PATH link,
+                             permissions and any missing apt deps. Does NOT upgrade
+                             or restart the stack (Ollama, models, SearXNG,
+                             OpenWebUI). Run by `chati --upgrade`.
+  ./setup.sh --update --services  also refresh the installed stack: upgrade
+                             OpenWebUI/SearXNG, re-pull models, restart services.
   ./setup.sh --force-webui   force a clean OpenWebUI venv reinstall (repair)
   ./setup.sh --remove-all    UNINSTALL everything this script set up (asks first)
   ./setup.sh --remove-webui   uninstall ONLY OpenWebUI (wipes its data/DB; fixes a
@@ -198,6 +204,7 @@ while [[ $# -gt 0 ]]; do
         --no-extra-models) WANT_EXTRA_MODELS=0 ;; # back-compat no-op: the pair is already off by default
         --force-models)    FORCE_MODELS=1; WANT_EXTRA_MODELS=1 ;; # pull the dense pair even on a low-memory box
         --update)    UPDATE_MODE=1 ;;   # re-apply over an existing install (used by `chati --upgrade`)
+        --services)  APPLY_SERVICES=1; SERVICES_EXPLICIT=1 ;; # with --update: also refresh the stack
         --force-webui) FORCE_WEBUI=1 ;; # force a clean OpenWebUI venv reinstall
         --system)    SYSTEM_INSTALL=1 ;; # link into /usr/local/bin for all users (uses sudo)
         --model)     CHAT_MODEL="${2:?--model needs a model name}"; MODEL_EXPLICIT=1; shift ;;
@@ -219,7 +226,14 @@ done
 # wiring and permissions, and touches OpenWebUI / SearXNG ONLY if they are
 # already installed, so it never turns a --minimal box into a full one. The
 # initial install still honors the flags/defaults above.
+#
+# A --update is CODE-ONLY by default: `chati --upgrade` applies new chati code,
+# permissions and wiring but must NOT upgrade or restart the stack (packages,
+# Ollama, models, SearXNG, OpenWebUI) — doing that silently bumped OpenWebUI and
+# locked a user out (2026-11-26). `--update --services` opts into the stack
+# refresh on purpose.
 if [[ "$UPDATE_MODE" -eq 1 ]]; then
+    [[ "$SERVICES_EXPLICIT" -eq 1 ]] || APPLY_SERVICES=0
     [[ -d "$HOME/openwebui" ]]            && WANT_WEBUI=1   || WANT_WEBUI=0
     [[ -f "$HOME/searxng/settings.yml" ]] && WANT_SEARXNG=1 || WANT_SEARXNG=0
     # A code re-apply must NOT pull models: the box already has the set it was
@@ -524,6 +538,25 @@ else
     warn "Couldn't link into $LINK_BIN — run it as ./chati, or add the repo to your PATH."
 fi
 
+# ---- Code-only re-apply short-circuit ---------------------------------------
+# `chati --upgrade` (a --update without --services) stops here. Everything above
+# is code: new chati files, the PATH link, permissions, directories, and any
+# missing apt deps (installed, never upgraded). Steps 6-9 below only start or
+# upgrade the stack (Ollama, models, SearXNG, OpenWebUI), and a code update must
+# not change their versions or restart them. Refresh the stack on purpose with
+# `setup.sh --update --services`.
+if [[ "$APPLY_SERVICES" -ne 1 ]]; then
+    echo
+    ok "Code updated to chati $(cat "$REPO_ROOT/VERSION" 2>/dev/null || echo "?")."
+    cat <<EOF
+Not touched (by design): apt package versions, Ollama, models, SearXNG, OpenWebUI.
+Refresh the installed stack on purpose (upgrade OpenWebUI/SearXNG, re-pull models,
+restart services) with:
+    $REPO_ROOT/setup.sh --update --services
+EOF
+    exit 0
+fi
+
 # ---- 6. Start Ollama ---------------------------------------------------------
 # A model pull (and chati itself) needs the server up. Start it in the
 # background and wait until the API answers, so nothing downstream fails with
@@ -752,10 +785,20 @@ INSTALLED_NOW="$(installed_models | paste -sd', ' -)"
 # Report the /web backend as it actually ended up, so "searxng=0" in the header
 # (true when a system SearXNG means we installed none of our own) doesn't read as
 # "/web is off".
+# An endpoint already wired in .env means /web works even when this run installed
+# no SearXNG of its own (e.g. a system SearXNG from a prior run, or a cloud one):
+# read it so the summary doesn't wrongly say "off".
+_env_searxng=""
+if [[ -f "$REPO_ROOT/.env" ]]; then
+    _env_searxng=$(grep -E '^[[:space:]]*(export[[:space:]]+)?SEARXNG_URLS?=' "$REPO_ROOT/.env" 2>/dev/null \
+        | head -1 | sed -E 's/^[^=]*=//; s/^"//; s/"[[:space:]]*$//')
+fi
 if [[ -n "${SYSTEM_SEARXNG:-}" ]]; then
     WEB_BACKEND="system SearXNG at $SYSTEM_SEARXNG (wired in .env)"
 elif [[ "${SEARXNG_STARTED:-0}" -eq 1 ]]; then
     WEB_BACKEND="bundled SearXNG at $SEARXNG_LOCAL_URL"
+elif [[ -n "$_env_searxng" ]]; then
+    WEB_BACKEND="configured in .env ($_env_searxng)"
 elif [[ "$WANT_SEARXNG" -eq 1 ]]; then
     WEB_BACKEND="bundled SearXNG (starts on demand with /web)"
 else

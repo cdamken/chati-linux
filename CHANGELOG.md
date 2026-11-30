@@ -7,6 +7,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The version here tracks the **project/repo** as a whole. The `chati` CLI also
 carries its own internal version (shown by `chati --version`).
 
+## [1.42.1] - 2026-11-30
+
+### Fixed
+- **`chati --upgrade` no longer upgrades or restarts the installed stack.**
+  `setup.sh --update` is now CODE-ONLY: it applies new chati code, the PATH link,
+  permissions and any *missing* apt deps, then stops before touching Ollama,
+  models, SearXNG or OpenWebUI. Previously a code update re-ran the whole
+  installer and could silently bump OpenWebUI (and lock a login-less user out) and
+  restart services. Refresh the stack on purpose with `setup.sh --update
+  --services`. (Mirrors the base fix; aligns the fork with the same rule.)
+- **A login-less OpenWebUI DB is no longer booted *with* login after an upgrade.**
+  `resolve_webui_auth` now detects a DB whose only account is the internal
+  `admin@localhost` (a login-less install from before the `.loginless` marker) via
+  the new read-only `webui_db_is_loginless`, and keeps it login-less (writing the
+  marker). A DB with a real account is untouched.
+- **Install summary no longer says `Web search (/web): off` when `.env` already
+  wires it.** The summary now reads `SEARXNG_URLS` from `.env` and reports
+  "configured in .env (...)" instead of "off" (the misleading line seen on
+  snoopy6 at 1.41.0, where a system SearXNG was wired but not detected in
+  `--update`).
+- **OpenWebUI upgrade now warns about the cached old UI.** After a version jump
+  `install_webui.sh` tells the user to force-reload or clear site data, because
+  the browser keeps serving the old service worker / frontend until then.
+
+### Added
+- `setup.sh --services` (with `--update`): opt into the stack refresh
+  (upgrade OpenWebUI/SearXNG, re-pull models, restart services).
+
 ## [1.42.0] - 2026-11-30
 
 ### Added

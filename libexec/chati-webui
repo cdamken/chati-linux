@@ -69,10 +69,29 @@ find_webui_db() {
     find "$OPENWEBUI_VENV" -name "webui.db" -path "*open_webui/data*" 2>/dev/null | head -n 1
 }
 
+# A DB that only ever ran login-less holds exactly ONE user, the auto-created
+# admin@localhost. Such a DB predates the .loginless marker, so an upgrade that
+# "keeps its own auth setting" would boot it WITH login and lock the user out of a
+# password that was never set (the 2026-11-26 incident). Detect that shape so we
+# can keep it login-less. A DB with a real account (any other email, or >1 user)
+# is NOT touched. Read-only, never mutates the DB.
+webui_db_is_loginless() {
+    local db="$1"
+    [[ -n "$db" && -f "$db" ]] || return 1
+    command -v sqlite3 >/dev/null 2>&1 || return 1
+    local n email
+    n=$(sqlite3 -readonly "$db" "SELECT count(*) FROM user;" 2>/dev/null) || return 1
+    [[ "$n" == "1" ]] || return 1
+    email=$(sqlite3 -readonly "$db" "SELECT email FROM user LIMIT 1;" 2>/dev/null) || return 1
+    [[ "$email" == "admin@localhost" ]]
+}
+
 # Decide (and export) WEBUI_AUTH for this boot, and keep the choice durable via a
 # marker beside the DB. Precedence: explicit WEBUI_AUTH wins; else a fresh DB is
 # login-less (and remembered); else our own marker keeps it login-less; else a
-# pre-existing DB keeps its own auth. $1 = live db path ("" if none), $2 = marker.
+# marker-less DB that is login-less by shape stays login-less (and gets a marker);
+# else a pre-existing DB keeps its own auth. $1 = live db path ("" if none),
+# $2 = marker.
 resolve_webui_auth() {
     local webui_db="$1" marker="$2" marker_dir
     marker_dir="$(dirname "$marker")"
@@ -88,6 +107,10 @@ resolve_webui_auth() {
         mkdir -p "$marker_dir" 2>/dev/null; : > "$marker" 2>/dev/null
     elif [[ -f "$marker" ]]; then
         export WEBUI_AUTH="False"
+    elif webui_db_is_loginless "$webui_db"; then
+        echo "ℹ️  This OpenWebUI database is login-less (one internal account) — keeping it login-less." >&2
+        export WEBUI_AUTH="False"
+        mkdir -p "$marker_dir" 2>/dev/null; : > "$marker" 2>/dev/null
     else
         echo "ℹ️  Existing OpenWebUI database detected — keeping its own auth setting." >&2
         echo "    (Force login-less with WEBUI_AUTH=False, or wipe it: ./setup.sh --remove-webui)" >&2

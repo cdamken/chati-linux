@@ -254,7 +254,8 @@ test_update_applies_setup() {
         || { echo "setup.sh --update must derive the profile from what's installed" >&2; return 1; }
     # --help documents both new flags.
     local out; out=$(./setup.sh --help 2>&1) || return 1
-    assert_match "$out" "update.*respecting" "setup --update in help" \
+    assert_match "$out" "update.*CODE-ONLY" "setup --update in help" \
+        && assert_match "$out" "update --services" "setup --update --services in help" \
         && assert_match "$out" "force-webui" "setup --force-webui in help" || return 1
     # The webui step is idempotent by default: the --force is gated behind
     # FORCE_WEBUI, and a plain (no --force) invocation exists as the default path.
@@ -1810,6 +1811,7 @@ test_version_gt() {
 run_test "version_gt compares versions numerically (self-update)" test_version_gt
 
 # --- OpenWebUI login-less persistence (libexec/chati-webui resolve_webui_auth) ---
+eval "$(awk '/^webui_db_is_loginless\(\) \{/,/^}$/' "$PROJECT_DIR/libexec/chati-webui")"
 eval "$(awk '/^resolve_webui_auth\(\) \{/,/^}$/' "$PROJECT_DIR/libexec/chati-webui")"
 test_webui_auth_persists_loginless() {
     local dir="$SANDBOX/webui_auth"; rm -rf "$dir"; mkdir -p "$dir"
@@ -1841,6 +1843,63 @@ test_webui_auth_persists_loginless() {
     return 0
 }
 run_test "OpenWebUI stays login-less across reboots via marker (#6)" test_webui_auth_persists_loginless
+
+# A marker-less DB whose only account is the internal admin@localhost is a
+# login-less DB from before the marker existed; it must be detected and kept
+# login-less, not booted WITH login (the 2026-11-26 lockout).
+test_webui_db_is_loginless() {
+    command -v sqlite3 >/dev/null 2>&1 || { echo "  (skip: sqlite3 missing)"; return 0; }
+    local dir="$SANDBOX/webui_loginless"; rm -rf "$dir"; mkdir -p "$dir"
+    local db="$dir/webui.db"
+    # 1 user, admin@localhost -> login-less.
+    sqlite3 "$db" "CREATE TABLE user(id TEXT, email TEXT); INSERT INTO user VALUES('x','admin@localhost');"
+    if webui_db_is_loginless "$db"; then :; else echo "single admin@localhost must be login-less" >&2; return 1; fi
+    # A real account (other email) -> NOT login-less.
+    local db2="$dir/real.db"
+    sqlite3 "$db2" "CREATE TABLE user(id TEXT, email TEXT); INSERT INTO user VALUES('x','carlos@example.com');"
+    if webui_db_is_loginless "$db2"; then echo "a real account must NOT be login-less" >&2; return 1; fi
+    # Two users -> NOT login-less.
+    local db3="$dir/two.db"
+    sqlite3 "$db3" "CREATE TABLE user(id TEXT, email TEXT); INSERT INTO user VALUES('a','admin@localhost'); INSERT INTO user VALUES('b','x@y.z');"
+    if webui_db_is_loginless "$db3"; then echo "two users must NOT be login-less" >&2; return 1; fi
+    # resolve_webui_auth on a marker-less login-less DB -> False + writes a marker.
+    local marker="$dir/.loginless"; rm -f "$marker"; unset WEBUI_AUTH
+    resolve_webui_auth "$db" "$marker" >/dev/null 2>&1
+    assert_eq "$WEBUI_AUTH" "False" "login-less-shaped DB -> login-less" || return 1
+    [[ -f "$marker" ]] || { echo "should write the marker for a login-less-shaped DB" >&2; return 1; }
+    unset WEBUI_AUTH; return 0
+}
+run_test "login-less DB (sole admin@localhost) is detected and kept login-less" test_webui_db_is_loginless
+
+# --- setup.sh --update is code-only unless --services --------------------------
+test_setup_update_is_code_only() {
+    local f="$PROJECT_DIR/setup.sh"
+    # Defaults + flag + the --update gate that drops services.
+    grep -qE '^APPLY_SERVICES=1' "$f" \
+        && grep -qE '^[[:space:]]*--services\)[[:space:]]*APPLY_SERVICES=1; SERVICES_EXPLICIT=1' "$f" \
+        && grep -qE '\[\[ "\$SERVICES_EXPLICIT" -eq 1 \]\] \|\| APPLY_SERVICES=0' "$f" \
+        || { echo "missing APPLY_SERVICES default/flag/update-gate" >&2; return 1; }
+    # The short-circuit stops a code-only re-apply BEFORE step 6 (Start Ollama).
+    local sc st
+    sc=$(grep -n 'APPLY_SERVICES" -ne 1' "$f" | head -1 | cut -d: -f1)
+    st=$(grep -n '# ---- 6\. Start Ollama' "$f" | head -1 | cut -d: -f1)
+    [[ -n "$sc" && -n "$st" && "$sc" -lt "$st" ]] \
+        || { echo "code-only short-circuit must precede step 6 (Start Ollama)" >&2; return 1; }
+}
+run_test "setup.sh: --update is code-only (stack behind --services)" test_setup_update_is_code_only
+
+# The install summary must not claim /web is "off" when .env already wires it.
+test_setup_summary_reads_env_searxng() {
+    grep -qE 'SEARXNG_URLS\?=' "$PROJECT_DIR/setup.sh" \
+        && grep -qF 'WEB_BACKEND="configured in .env' "$PROJECT_DIR/setup.sh"
+}
+run_test "setup.sh: /web summary reads SEARXNG_URLS from .env before saying off" test_setup_summary_reads_env_searxng
+
+# After an OpenWebUI version jump the installer must warn about the cached UI.
+test_webui_upgrade_warns_cache() {
+    grep -qiE 'force-reload|clear this site|service worker' "$PROJECT_DIR/installer/install_webui.sh"
+}
+run_test "install_webui: warns about cached old UI after a version jump" test_webui_upgrade_warns_cache
 
 # --- web_query_needs_search router (failure-safe default) ---
 test_router_defaults_to_search() {
