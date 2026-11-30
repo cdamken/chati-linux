@@ -74,22 +74,45 @@ get_profile_settings() {
 }
 
 # ── OCR engine backends ──────────────────────────────────────────────────────
-# docr supports two engines, selectable with -e/--engine:
+# docr supports three engines, selectable with -e/--engine:
 #   tesseract  default; fast, offline, best for clean prose (multi-profile tuned)
-#   olmocr2    a local Ollama vision-LLM; reconstructs tables/structure as text,
-#              best for dosage tables and layout-heavy scans (slower)
+#   gemma      the Ollama vision model that is ALREADY loaded (the chat model) —
+#              reconstructs tables/structure as text with no extra model to pull or
+#              swap. This is the vision engine; prefer it for scans and tables.
+#   olmocr2    a specialized vision-LLM, pulled on demand. Kept as an option for
+#              very dense tables where gemma falls short. It loads a SEPARATE ~8 GB
+#              model (and competes for the GPU), so reach for it only when needed.
+OLLAMA_OCR_HOST="${DOCR_OLLAMA_HOST:-${DOCR_OLMOCR_HOST:-http://localhost:11434}}"
+
+# gemma (resident vision model) config.
+VISION_NUM_CTX="${DOCR_VISION_NUM_CTX:-8192}"
+VISION_PROMPT="${DOCR_VISION_PROMPT:-Transcribe all text exactly as written, preserving table rows and columns with spaces. Output only the transcription, no commentary.}"
+# The vision engine reuses whatever chat model is already loaded, so nothing extra
+# is pulled or swapped in. Falls back to the default gemma4 tag. Override the pick
+# with DOCR_VISION_MODEL.
+docr_vision_model() {
+    local m="${DOCR_VISION_MODEL:-}"
+    if [[ -z "$m" ]]; then
+        local f="${CHATI_DATA_HOME:-$HOME/.local/share/chati}/.active_ollama_model.txt"
+        [[ -r "$f" ]] && m="$(tr -d '[:space:]' < "$f" 2>/dev/null)"
+    fi
+    printf '%s' "${m:-gemma4:26b-a4b-it-qat}"
+}
+
+# olmocr2 (specialized, on-demand) config.
 OLMOCR_MODEL="${DOCR_OLMOCR_MODEL:-richardyoung/olmocr2:7b-q8}"
 OLMOCR_NUM_CTX="${DOCR_OLMOCR_NUM_CTX:-4096}"
-OLMOCR_HOST="${DOCR_OLMOCR_HOST:-http://localhost:11434}"
 # Keep the prompt short: olmocr2 returns HTTP 400 on long prompts.
 OLMOCR_PROMPT="${DOCR_OLMOCR_PROMPT:-Transcribe all text, keeping tables as rows.}"
 
-# olmocr2 vision-LLM via the Ollama HTTP API.
-run_engine_olmocr2() {
-    local image="$1" lang="$2" out_base="$3"
+# Generic Ollama vision-LLM OCR via the HTTP API. Both gemma and olmocr2 use this;
+# only the model, prompt and context differ. $1 model, $2 prompt, $3 num_ctx,
+# $4 image, $5 out_base. Writes "<out_base>.txt"; returns non-zero on failure.
+run_engine_vision() {
+    local model="$1" prompt="$2" ctx="$3" image="$4" out_base="$5"
     local dep
     for dep in curl jq base64; do
-        command -v "$dep" >/dev/null 2>&1 || { echo "✗ Error: '$dep' required for the olmocr2 engine" >&2; return 1; }
+        command -v "$dep" >/dev/null 2>&1 || { echo "✗ Error: '$dep' required for the $ENGINE engine" >&2; return 1; }
     done
     local b64file body resp
     # Base64 of a real scan is hundreds of KB to a few MB. Passing it to jq as a
@@ -101,13 +124,13 @@ run_engine_olmocr2() {
     base64 -i "$image" 2>/dev/null | tr -d '\n' > "$b64file"
     [[ -s "$b64file" ]] || base64 < "$image" 2>/dev/null | tr -d '\n' > "$b64file"
     if [[ ! -s "$b64file" ]]; then rm -f "$b64file"; echo "✗ Error: could not read image '$image'" >&2; return 1; fi
-    body="$(jq -n --arg m "$OLMOCR_MODEL" --arg p "$OLMOCR_PROMPT" --rawfile img "$b64file" \
-                  --argjson ctx "$OLMOCR_NUM_CTX" \
+    body="$(jq -n --arg m "$model" --arg p "$prompt" --rawfile img "$b64file" \
+                  --argjson ctx "$ctx" \
                   '{model:$m, prompt:$p, images:[$img], stream:false, options:{num_ctx:$ctx}}')"
     rm -f "$b64file"
-    resp="$(printf '%s' "$body" | curl -s --max-time 300 "${OLMOCR_HOST}/api/generate" -d @- | jq -r '.response // empty')"
+    resp="$(printf '%s' "$body" | curl -s --max-time 300 "${OLLAMA_OCR_HOST}/api/generate" -d @- | jq -r '.response // empty')"
     if [[ -z "$resp" ]]; then
-        echo "✗ Error: olmocr2 returned no text (is Ollama running and '$OLMOCR_MODEL' pulled?)" >&2
+        echo "✗ Error: the $ENGINE engine returned no text (is Ollama running and '$model' pulled?)" >&2
         return 1
     fi
     printf '%s\n' "$resp" > "${out_base}.txt"
@@ -122,7 +145,8 @@ run_ocr_engine() {
             tesseract -l "$lang" --psm "$psm" --oem 3 -c preserve_interword_spaces=1 \
                       "$image" "$out_base" 2>/dev/null
             ;;
-        olmocr2) run_engine_olmocr2 "$image" "$lang" "$out_base" ;;
+        gemma)   run_engine_vision "$(docr_vision_model)" "$VISION_PROMPT" "$VISION_NUM_CTX" "$image" "$out_base" ;;
+        olmocr2) run_engine_vision "$OLMOCR_MODEL" "$OLMOCR_PROMPT" "$OLMOCR_NUM_CTX" "$image" "$out_base" ;;
         *) echo "✗ Error: unknown engine '$ENGINE'" >&2; return 1 ;;
     esac
 }
@@ -906,7 +930,7 @@ process_single_image() {
     local versioned_output=$(get_versioned_filename "$base_output_name" "txt")
     local output_base=$(echo "$versioned_output" | sed 's/\.txt$//')
     
-    # Perform OCR with the selected engine (tesseract | olmocr2)
+    # Perform OCR with the selected engine (tesseract | gemma | olmocr2)
     run_ocr_engine "$TEMP_FILE" "$CURRENT_LANG" "$OPTIMAL_PSM" "$output_base"
     # Check if the engine executed successfully
     if [ $? -eq 0 ]; then
@@ -1123,9 +1147,13 @@ Process images and PDFs with OCR (Optical Character Recognition)
 Options:
     -e, --engine <name>   OCR backend (default: tesseract):
                          • tesseract = fast, offline, best for clean prose
-                         • olmocr2   = local Ollama vision-LLM; reconstructs
-                                       tables/structure (slower; needs Ollama +
-                                       the olmocr2 model, curl, jq)
+                         • gemma     = the Ollama vision model already loaded (the
+                                       chat model); reconstructs tables/structure
+                                       with no extra model to pull (needs Ollama,
+                                       curl, jq). Prefer this for scans and tables.
+                         • olmocr2   = specialized vision-LLM pulled on demand; a
+                                       separate ~8 GB model, only for very dense
+                                       tables where gemma falls short
     -o, --output <dir>    Write OCR files to <dir> instead of an OCR_OUTPUTS
                          folder next to the input. Use this to keep artifacts
                          out of an indexed corpus tree.
@@ -1291,7 +1319,7 @@ AI_OFFLINE_ONLY=""    # Track if user wants Ollama-only summarization
 VERBOSE_MODE=""       # Track if user wants verbose output
 DEFAULT_DPI="300"     # Standard OCR resolution
 TARGET_PATH=""
-ENGINE="tesseract"           # OCR backend: tesseract | olmocr2
+ENGINE="tesseract"           # OCR backend: tesseract | gemma | olmocr2
 OUTPUT_DIR=""                # Explicit output dir (-o); empty = next to input
 USER_SPECIFIED_OUTPUT=""     # Track if user set -o/--output
 
@@ -1325,12 +1353,12 @@ while [[ $# -gt 0 ]]; do
         -e|--engine)
             if [ -n "$2" ]; then
                 case "$2" in
-                    tesseract|olmocr2)
+                    tesseract|gemma|olmocr2)
                         ENGINE="$2"
                         shift 2
                         ;;
                     *)
-                        echo "Error: Unknown engine '$2' (choose: tesseract, olmocr2)"
+                        echo "Error: Unknown engine '$2' (choose: tesseract, gemma, olmocr2)"
                         exit 1
                         ;;
                 esac

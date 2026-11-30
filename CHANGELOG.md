@@ -7,6 +7,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The version here tracks the **project/repo** as a whole. The `chati` CLI also
 carries its own internal version (shown by `chati --version`).
 
+## [1.42.0] - 2026-11-30
+
+### Added
+- **docr `gemma` OCR engine (`-e gemma`): vision OCR with the model that is
+  already loaded.** It sends the image to the resident Ollama chat model (which is
+  vision-capable, e.g. `gemma4:26b-a4b-it-qat`) over the same `/api/generate` path
+  olmocr2 used, so it reconstructs tables and layout as text **without pulling or
+  swapping in a separate model**. The model follows whatever chat model is active
+  (reads `.active_ollama_model.txt`, falls back to the gemma4 tag); override with
+  `DOCR_VISION_MODEL`, tune with `DOCR_VISION_NUM_CTX` / `DOCR_VISION_PROMPT` /
+  `DOCR_OLLAMA_HOST`.
+
+### Changed
+- **docr now has three engines: `tesseract` (default, fast/offline), `gemma`
+  (vision, reuses the resident model), and `olmocr2`.** `olmocr2` stays available
+  as `-e olmocr2` for very dense tables where gemma falls short, but it is no
+  longer the only vision option: on a box that already runs gemma4 there is no
+  reason to load a separate ~8 GB model for OCR the resident model already does.
+- `run_engine_olmocr2` refactored into a shared `run_engine_vision` used by both
+  `gemma` and `olmocr2` (same `--rawfile` argv-safe path).
+
 ## [1.41.0] - 2026-11-26
 
 ### Changed

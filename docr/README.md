@@ -15,8 +15,8 @@ This directory contains tools for document processing and OCR (Optical Character
 # Process with specific language
 ./docr -l spa documento.pdf
 
-# olmocr2 vision-LLM for tables/structure, into a chosen output dir
-./docr -e olmocr2 -o /tmp/out tablas.pdf
+# gemma (the already-loaded vision model) for tables/structure, into a chosen dir
+./docr -e gemma -o /tmp/out tablas.pdf
 ```
 
 ## Engines (`-e, --engine`)
@@ -24,11 +24,17 @@ This directory contains tools for document processing and OCR (Optical Character
 | engine | strengths | needs |
 |---|---|---|
 | `tesseract` (default) | fast, offline, clean prose; multi-profile DPI tuning | `tesseract`, `magick` |
-| `olmocr2` | reconstructs tables/structure as text; best for dosage tables and layout-heavy scans (slower) | Ollama + `richardyoung/olmocr2:7b-q8`, `curl`, `jq` |
+| `gemma` | reuses the Ollama vision model that is ALREADY loaded (the chat model); reconstructs tables/structure with no extra model to pull | Ollama (a vision-capable chat model), `curl`, `jq` |
+| `olmocr2` | specialized vision-LLM for very dense tables where gemma falls short; loads a SEPARATE ~8 GB model on demand | Ollama + `richardyoung/olmocr2:7b-q8`, `curl`, `jq` |
 
-The multi-profile DPI search runs for `tesseract` only; `olmocr2` rasterizes
-at a fixed DPI and skips the probing passes. olmocr2 settings are overridable via
-`DOCR_OLMOCR_MODEL`, `DOCR_OLMOCR_NUM_CTX`, `DOCR_OLMOCR_HOST`, `DOCR_OLMOCR_PROMPT`.
+The multi-profile DPI search runs for `tesseract` only; `gemma` and `olmocr2`
+rasterize at a fixed DPI and skip the probing passes.
+
+`gemma` reuses whatever chat model is loaded (no third model), so on a box that
+already runs gemma4 it adds nothing to pull. Override its pick with
+`DOCR_VISION_MODEL`, or tune `DOCR_VISION_NUM_CTX`, `DOCR_VISION_PROMPT`,
+`DOCR_OLLAMA_HOST`. olmocr2 settings: `DOCR_OLMOCR_MODEL`, `DOCR_OLMOCR_NUM_CTX`,
+`DOCR_OLMOCR_PROMPT`.
 
 ## Language Support
 

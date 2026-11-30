@@ -164,6 +164,46 @@ else
     bad "script-traineddata lookup should probe Linux tessdata paths, not just Homebrew"
 fi
 
+#------------------------------------------------------------------------------
+echo "gemma engine: reuses the already-loaded vision model (no extra model)"
+#------------------------------------------------------------------------------
+# docr_vision_model falls back to the default gemma4 tag when nothing is set.
+m_default=$(unset DOCR_VISION_MODEL; CHATI_DATA_HOME=/nonexistent/docr docr_vision_model)
+if [[ "$m_default" == "gemma4:26b-a4b-it-qat" ]]; then
+    ok "docr_vision_model falls back to the gemma4 tag"
+else
+    bad "docr_vision_model falls back to the gemma4 tag" "got '$m_default'"
+fi
+# It honors an explicit override.
+m_ovr=$(DOCR_VISION_MODEL="some:model" docr_vision_model)
+if [[ "$m_ovr" == "some:model" ]]; then
+    ok "docr_vision_model honors DOCR_VISION_MODEL"
+else
+    bad "docr_vision_model honors DOCR_VISION_MODEL" "got '$m_ovr'"
+fi
+# It reads the active-model file so it reuses whatever chat model is loaded.
+TMP="$(mktemp -d)"; printf 'gemma4:26b-a4b-it-qat\n' > "$TMP/.active_ollama_model.txt"
+m_active=$(unset DOCR_VISION_MODEL; CHATI_DATA_HOME="$TMP" docr_vision_model)
+if [[ "$m_active" == "gemma4:26b-a4b-it-qat" ]]; then
+    ok "docr_vision_model reads the active-model file"
+else
+    bad "docr_vision_model reads the active-model file" "got '$m_active'"
+fi
+rm -rf "$TMP"
+# The CLI accepts -e gemma as a known engine (not rejected like a bogus one).
+out="$("$DOCR" -e gemma /tmp/docr_nonexistent_$$.pdf 2>&1)"
+if [[ "$out" != *"Unknown engine"* ]]; then
+    ok "-e gemma is a recognized engine"
+else
+    bad "-e gemma is a recognized engine" "got: $out"
+fi
+# Both vision engines go through the shared run_engine_vision (rawfile-based).
+if grep -q 'gemma)   run_engine_vision' "$DOCR" && grep -q 'olmocr2) run_engine_vision' "$DOCR"; then
+    ok "gemma and olmocr2 share run_engine_vision"
+else
+    bad "gemma and olmocr2 share run_engine_vision"
+fi
+
 echo
 echo "docr tests: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]
