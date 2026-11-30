@@ -30,7 +30,7 @@ if [[ -n "$_subpath" ]]; then
 fi
 unset _subpath
 
-CHATI_VERSION="1.42.1"
+CHATI_VERSION="1.43.0"
 
 show_version() { echo "chati $CHATI_VERSION"; }
 
@@ -277,6 +277,8 @@ case "${1:-}" in
         echo "With no command, starts the interactive Ollama chat (type /h inside for the command list)."
         echo ""
         echo "Commands (dashed, so a bare word stays free for a parameter):"
+        echo "  -p \"<prompt>\"        One-shot: send a prompt to the model, print only the reply"
+        echo "                       (or pipe:  echo ... | chati -p). Flags: --model, --num-ctx."
         echo "  --install [flags]    Install chati and its services (flags pass to the installer)."
         echo "  --upgrade            Update this checkout to the latest release (git pull + re-apply)."
         echo "  --webui              Start the OpenWebUI stack (Ollama + OpenWebUI)."
@@ -284,6 +286,7 @@ case "${1:-}" in
         echo "  --status             Show which local services are running."
         echo "  --doctor             Report the health of this install."
         echo "  --search <query...>  Headless web search via the SearXNG backend (no REPL)."
+        echo "                       --json for a JSON array of hits, --max N to cap the count."
         echo "  --check-update       Check GitHub for a newer release (prints, no changes)."
         echo "  --track [ref|off]    Make --upgrade follow a git ref (e.g. main) for testing,"
         echo "                       or 'off' for releases. No arg prints the current track."
@@ -338,9 +341,26 @@ case "${1:-}" in
         # Headless one-shot web search. Reuses lib_web.sh's web_search (sourced
         # via lib_chat.sh above), so it hits the exact same SearXNG endpoints and
         # formatting as the interactive /web pipeline — no REPL, no LLM call.
+        #   --json      machine output: a JSON array of {title,url,snippet,source
+        #               (,date)} per hit, for a pipeline (Explore discovery).
+        #   --max N     cap the number of hits (maps to SEARXNG_MAX_RESULTS).
         shift
+        _search_json=0
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --json)   _search_json=1; shift ;;
+                --max)    export SEARXNG_MAX_RESULTS="$2"; shift 2 ;;
+                --max=*)  export SEARXNG_MAX_RESULTS="${1#--max=}"; shift ;;
+                --)       shift; break ;;
+                --*)      echo "chati --search: unknown flag '$1' (try: chati --help)" >&2; exit 2 ;;
+                *)        break ;;
+            esac
+        done
+        if [[ -n "${SEARXNG_MAX_RESULTS:-}" && ! "$SEARXNG_MAX_RESULTS" =~ ^[0-9]+$ ]]; then
+            echo "chati --search: --max must be a positive integer" >&2; exit 2
+        fi
         if [[ $# -eq 0 ]]; then
-            echo "Usage: chati --search <query...>" >&2
+            echo "Usage: chati --search [--json] [--max N] <query...>" >&2
             echo "Headless web search via chati's SearXNG backend; prints results and exits." >&2
             exit 2
         fi
@@ -348,6 +368,10 @@ case "${1:-}" in
             echo "chati: web search unavailable (lib_web.sh not loaded)." >&2
             exit 1
         fi
+        # JSON mode switches the shared formatter (format_search_results) to a
+        # structured array via SEARXNG_OUTPUT; the endpoint/retry logic is
+        # unchanged, so the exit codes below still mean the same thing.
+        (( _search_json )) && export SEARXNG_OUTPUT=json
         # Exit code carries the signal a pipeline needs: 0 when the search
         # actually ran (real hits OR a genuine empty), non-zero when the
         # backend was broken (all engines down / rate-limited / transport
@@ -360,6 +384,16 @@ case "${1:-}" in
                 printf '%s\n' "$_out" >&2
                 exit 3 ;;
             *)
+                if (( _search_json )); then
+                    # web_search returns the sentinel text "No results found."
+                    # for a genuine empty; a JSON consumer wants an empty array.
+                    if [[ -z "$_out" || "$_out" == "No results found." ]]; then
+                        printf '%s\n' "[]"
+                    else
+                        printf '%s\n' "$_out"
+                    fi
+                    exit 0
+                fi
                 printf '%s\n' "$_out"
                 # Audit line on stderr: which engines actually served the
                 # hits, so a caller can tell broad coverage from one thin
@@ -371,6 +405,53 @@ case "${1:-}" in
                 exit 0 ;;
         esac
         ;;
+    -p|--prompt)
+        # Headless one-shot chat: send ONE prompt to the model and print only
+        # the reply on stdout (no banner, no REPL), diagnostics on stderr. The
+        # prompt comes from the argument(s) or, if none, from stdin (a pipe).
+        # For scripts: exit 0 ok · 1 model/backend failure or empty reply · 2
+        # usage. Reuses ollama_chat_oneshot (same curl+jq path as mola).
+        #   --model NAME   override the model (default: the active model)
+        #   --num-ctx N    set options.num_ctx. OMITTED BY DEFAULT on purpose:
+        #                  a custom num_ctx makes Ollama spawn a second runner
+        #                  for the model, which can evict a peer's resident one
+        #                  (MAX_LOADED_MODELS). Only pass it when you mean to.
+        shift
+        _pm_model=""; _pm_ctx=""; _pm_prompt=""
+        while [[ $# -gt 0 ]]; do
+            case "$1" in
+                --model)     _pm_model="$2"; shift 2 ;;
+                --model=*)   _pm_model="${1#--model=}"; shift ;;
+                --num-ctx)   _pm_ctx="$2"; shift 2 ;;
+                --num-ctx=*) _pm_ctx="${1#--num-ctx=}"; shift ;;
+                --)          shift; _pm_prompt="$*"; break ;;
+                --*)         echo "chati -p: unknown flag '$1' (try: chati --help)" >&2; exit 2 ;;
+                *)           _pm_prompt="$*"; break ;;
+            esac
+        done
+        # No prompt on argv → read it from stdin when piped (echo ... | chati -p).
+        if [[ -z "$_pm_prompt" && ! -t 0 ]]; then
+            _pm_prompt="$(cat)"
+        fi
+        if [[ -z "$_pm_prompt" ]]; then
+            echo "Usage: chati -p \"<prompt>\"   (or:  echo ... | chati -p)" >&2
+            echo "Sends one prompt to the model and prints only the reply. Flags: --model NAME, --num-ctx N." >&2
+            exit 2
+        fi
+        if [[ -n "$_pm_ctx" && ! "$_pm_ctx" =~ ^[0-9]+$ ]]; then
+            echo "chati -p: --num-ctx must be a positive integer" >&2; exit 2
+        fi
+        if ! declare -f ollama_chat_oneshot >/dev/null 2>&1; then
+            echo "chati: one-shot prompt unavailable (lib_chat.sh not loaded)." >&2; exit 1
+        fi
+        [[ -z "$_pm_model" ]] && _pm_model="$(active_model)"
+        _pm_out=$(ollama_chat_oneshot "$_pm_model" "$_pm_prompt" "${CHATI_PROMPT_TIMEOUT:-600}" "$_pm_ctx")
+        if (( $? != 0 )); then
+            echo "chati -p: model call failed or returned empty (model=$_pm_model)." >&2
+            exit 1
+        fi
+        printf '%s\n' "$_pm_out"
+        exit 0 ;;
 esac
 
 # The dispatcher already ran every --command backed by a libexec script, and the

@@ -7,6 +7,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The version here tracks the **project/repo** as a whole. The `chati` CLI also
 carries its own internal version (shown by `chati --version`).
 
+## [1.43.0] - 2026-11-30
+
+### Added
+- **`chati -p "<prompt>"` — headless one-shot chat.** Sends a single prompt to
+  the model and prints **only** the reply on stdout (no banner, no REPL);
+  diagnostics go to stderr. The prompt is taken from the argument or, if omitted,
+  from stdin (`echo … | chati -p`). Flags: `--model NAME` (default: the active
+  model), `--num-ctx N`. Exit codes: `0` ok, `1` model/backend failure or empty
+  reply, `2` usage. Timeout defaults to 600 s (`CHATI_PROMPT_TIMEOUT`). Reuses the
+  existing `ollama_chat_oneshot` path.
+  - **`--num-ctx` is omitted from the request by default**, by design: a custom
+    `num_ctx` makes Ollama start a *second* runner for the model (one runner per
+    `model`×`num_ctx`), which under `MAX_LOADED_MODELS` can evict a model another
+    process keeps resident. It is sent only when `--num-ctx` is passed explicitly.
+- **`chati --search --json [--max N]` — structured search output.** `--json`
+  emits a JSON array of hits (`{title, url, snippet, source}`, plus an optional
+  `date` when the engine supplies `publishedDate`) instead of the human text
+  block, for pipelines/agents (e.g. discovery/Explore). `--max N` caps the hit
+  count (maps to `SEARXNG_MAX_RESULTS`). The endpoint/retry logic and exit codes
+  are unchanged; JSON output is never char-truncated (that would break the JSON),
+  and a genuine empty is `[]`.
+
+### Changed
+- Internal: the `/api/chat` request body for one-shot calls is built by a new
+  pure `_ollama_chat_payload` helper (unit-tested), so `num_ctx` wiring has no
+  Ollama dependency. Existing callers (`mola`, `decompose_query`) are unchanged.
+- README: documented `chati -p` and `chati --search --json/--max`, and corrected
+  the `--search` exit-code note (`3` for a degraded/unreachable backend).
+
 ## [1.42.1] - 2026-11-30
 
 ### Fixed
