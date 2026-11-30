@@ -86,6 +86,30 @@ fetch_url() {
 # can be unit-tested against a fixture. Empty output = nothing usable.
 format_search_results() {
     local max_results="${SEARXNG_MAX_RESULTS:-10}"
+    # JSON mode (chati --search --json): emit a machine array of hits instead
+    # of the human text block, so a pipeline can consume them structurally.
+    # Fields: title, url, snippet (=content), source (=engine), and an optional
+    # date (=publishedDate) only when the engine supplies it. Empty result set
+    # → "" (same contract as text mode) so _searxng_render_body can still tell a
+    # genuine empty from a degraded backend. Infoboxes/answers are dropped here
+    # on purpose: consumers asked for hits only.
+    if [[ "${SEARXNG_OUTPUT:-text}" == json ]]; then
+        jq -c --argjson max "$max_results" '
+            def clean: gsub("^\\s+|\\s+$"; "");
+            [ (.results // [])[:$max][]
+              | . as $r
+              | { title:   (($r.title   // "") | clean),
+                  url:     (($r.url     // "") | clean),
+                  snippet: (($r.content // "") | clean),
+                  source:  (($r.engine  // "") | clean) }
+                + ( ($r.publishedDate // "")
+                    | clean
+                    | if length > 0 then {date: .} else {} end )
+              | select(.url | length > 0) ]
+            | if length == 0 then empty else . end
+        ' 2>/dev/null
+        return
+    fi
     jq -r --argjson max "$max_results" '
         def clean: gsub("^\\s+|\\s+$"; "");
         [ ((.results // [])[:$max][]
@@ -218,7 +242,13 @@ _searxng_render_body() {
     # even on a good search (one engine throttled while others answered), so
     # it must NEVER downgrade a non-empty result — only classify an empty one.
     if [[ -n "$text" ]]; then
-        printf '%s' "$text" | utf8_truncate "$max_chars"
+        # JSON mode must stay valid: truncating mid-array yields broken JSON,
+        # so the char cap applies to the human text block only.
+        if [[ "${SEARXNG_OUTPUT:-text}" == json ]]; then
+            printf '%s' "$text"
+        else
+            printf '%s' "$text" | utf8_truncate "$max_chars"
+        fi
         return 0
     fi
     local unresp; unresp=$(jq -r '

@@ -378,7 +378,16 @@ cp .env.example .env        # then edit .env
 chati --search "Kimberly-Clark forward P/E ROIC dividend 2026"
 ```
 
-This is the programmatic entry point for scripts, pipelines and other machines/agents that need **fresh web facts** without driving the chat UI — e.g. feeding today's numbers into a local model on another host, or a batch screen that pulls current data per item. It reuses `lib_web.sh`'s `web_search`, so it honours the exact same `SEARXNG_URLS`, round-robin and cooldown behaviour. Exit codes: `2` on a missing query, `1` if no backend is configured.
+This is the programmatic entry point for scripts, pipelines and other machines/agents that need **fresh web facts** without driving the chat UI — e.g. feeding today's numbers into a local model on another host, or a batch screen that pulls current data per item. It reuses `lib_web.sh`'s `web_search`, so it honours the exact same `SEARXNG_URLS`, round-robin and cooldown behaviour.
+
+For a consumer that parses the results, add `--json` for a machine array (one object per hit) and `--max N` to cap the count:
+
+```bash
+chati --search --json --max 5 "berlin platform engineer jobs" | jq '.[].url'
+# [{"title":…,"url":…,"snippet":…,"source":…,"date":…?}, …]   ("date" only when the engine supplies it)
+```
+
+Exit codes (same for text and `--json`): `0` the search ran (real hits **or** a genuine empty — `[]` in JSON mode), `2` on a usage error (missing query, bad `--max`), `3` when the backend was degraded or unreachable (every engine down / rate-limited). The `Error:` diagnostic goes to **stderr** so stdout stays results-only.
 
 ```bash
 SEARXNG_URLS="http://localhost:8890, https://cloud.example.com/searx"
@@ -391,6 +400,16 @@ SEARXNG_URLS="http://localhost:8890, https://cloud.example.com/searx"
 ```
 
 Then set `SEARXNG_URLS="http://127.0.0.1:8890, https://<your-cloud>/searx"` in `~/chati/.env`. Once installed it **starts on demand** when you use `/web` (no manual start); `chati --status` shows it and `chati --stop` stops it.
+
+**Headless: `chati -p "<prompt>"`.** One-shot chat for scripts: send a single prompt to the model and print **only** the reply on stdout (no banner, no REPL), diagnostics on stderr. The prompt comes from the argument or, if omitted, from stdin:
+
+```bash
+chati -p "summarize this in one line: $(cat notes.txt)"
+echo "capital of France?" | chati -p
+chati -p --model gemma4:26b-a4b-it-qat "reply with exactly: OK"
+```
+
+With no `--model`, it uses the **active model** (on a stock install that is the one model installed, e.g. `gemma4:26b-a4b-it-qat` on a server), so `chati -p "…"` works out of the box without naming a model. Flags: `--model NAME` picks a specific model (only useful where several are installed); `--num-ctx N` sets the context window. **`--num-ctx` is omitted from the request by default on purpose** — a custom `num_ctx` makes Ollama spin up a *second* runner for the model (one runner per `model`×`num_ctx`), which, under `MAX_LOADED_MODELS`, can evict a model another process is keeping resident. Only pass it when you mean to. Exit codes: `0` ok, `1` on a model/backend failure or an empty reply, `2` on a usage error. Timeout defaults to 600 s (override `CHATI_PROMPT_TIMEOUT`).
 
 `lib_chat.sh` loads `~/chati/.env` automatically (it's gitignored — your endpoint and credentials never enter the repo). With `SEARXNG_URL` empty, `/web` preflights, reports "not configured", and stays off. Run your own SearXNG (cloud or local) per [SEARXNG_SETUP.md](installer/SEARXNG_SETUP.md).
 

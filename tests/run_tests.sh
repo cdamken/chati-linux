@@ -1045,6 +1045,144 @@ test_format_results_empty() {
 }
 run_test "format_search_results yields empty for no hits" test_format_results_empty
 
+# --- format_search_results JSON mode (chati --search --json) -----------------
+# SEARXNG_OUTPUT=json makes the SAME parser emit a machine array of
+# {title,url,snippet,source} instead of the human text block, so a pipeline
+# (career-ops) can consume hits structurally. Empty stays "" so the degraded-
+# vs-genuine-empty classification in _searxng_render_body still fires.
+test_format_results_json() {
+    local out
+    out=$(SEARXNG_OUTPUT=json SEARXNG_MAX_RESULTS=10 format_search_results <<'JSON'
+{"results":[{"title":"  Apple Q3  ","content":"Revenue up 5%","url":"https://x.com/a","engine":"ddg"},
+            {"title":"Beta","content":"","url":"https://y.com/b","engine":"brave"}],
+ "infoboxes":[{"infobox":"Apple Inc","content":"Tech"}],
+ "answers":["AAPL on NASDAQ"]}
+JSON
+)
+    # Valid JSON array
+    printf '%s' "$out" | jq -e 'type == "array"' >/dev/null 2>&1 || { echo "not a JSON array: $out" >&2; return 1; }
+    # Field mapping + trim; infoboxes/answers excluded (hits only); no date key
+    # when the engine gives no publishedDate (don't invent it).
+    assert_eq "$(printf '%s' "$out" | jq -r 'length')" "2" "two hits" \
+        && assert_eq "$(printf '%s' "$out" | jq -r '.[0].title')" "Apple Q3" "title trimmed" \
+        && assert_eq "$(printf '%s' "$out" | jq -r '.[0].url')" "https://x.com/a" "url" \
+        && assert_eq "$(printf '%s' "$out" | jq -r '.[0].snippet')" "Revenue up 5%" "snippet=content" \
+        && assert_eq "$(printf '%s' "$out" | jq -r '.[0].source')" "ddg" "source=engine" \
+        && assert_eq "$(printf '%s' "$out" | jq -r '.[0] | has("date")')" "false" "no date key when absent"
+}
+run_test "format_search_results --json emits structured hits" test_format_results_json
+
+test_format_results_json_date() {
+    # SearXNG news engines return publishedDate; surface it as optional "date"
+    # (career-ops sorts Explore by freshness). Only when present/non-empty.
+    local out
+    out=$(SEARXNG_OUTPUT=json format_search_results <<'JSON'
+{"results":[{"title":"News","content":"c","url":"https://n","engine":"bing news","publishedDate":"2026-11-28T10:00:00"}]}
+JSON
+)
+    assert_eq "$(printf '%s' "$out" | jq -r '.[0].date')" "2026-11-28T10:00:00" "date from publishedDate"
+}
+run_test "format_search_results --json surfaces publishedDate as date" test_format_results_json_date
+
+# --- chati headless handlers: -p and --search --json/--max -------------------
+# Structural + exit-code checks (bash-only, no network, deterministic). The
+# behavior of the parsers they drive is covered by the function-level tests
+# above; here we lock the CLI wiring and the usage contract.
+_CHATI_BIN="$PROJECT_DIR/chati"
+
+test_help_mentions_new_flags() {
+    local h; h=$(CHATI_NO_UPDATE_CHECK=1 bash "$_CHATI_BIN" --help 2>&1)
+    assert_match "$h" "-p .*prompt" "help lists -p" \
+        && assert_match "$h" "--json" "help lists --search --json" \
+        && assert_match "$h" "--max N" "help lists --max"
+}
+run_test "chati --help documents -p and --search --json/--max" test_help_mentions_new_flags
+
+# CRITICAL (career-ops): -p must NOT inject num_ctx by default — a custom
+# num_ctx spawns a second Ollama runner that can evict a peer's resident model
+# (MAX_LOADED_MODELS). Lock it: the -p handler block carries no $OLLAMA_NUM_CTX
+# fallback, and only forwards the explicit --num-ctx value ($_pm_ctx).
+test_prompt_handler_no_default_num_ctx() {
+    local blk; blk=$(awk '/^    -p\|--prompt\)/,/^        exit 0 ;;/' "$_CHATI_BIN")
+    [[ -n "$blk" ]] || { echo "-p handler block not found" >&2; return 1; }
+    if printf '%s' "$blk" | grep -q 'OLLAMA_NUM_CTX'; then
+        echo "-p handler must not default num_ctx from \$OLLAMA_NUM_CTX" >&2; return 1
+    fi
+    printf '%s' "$blk" | grep -q 'ollama_chat_oneshot "\$_pm_model" "\$_pm_prompt" .* "\$_pm_ctx"' \
+        || { echo "-p must forward only the explicit --num-ctx (\$_pm_ctx)" >&2; return 1; }
+}
+run_test "chati -p omits num_ctx unless --num-ctx is explicit" test_prompt_handler_no_default_num_ctx
+
+test_prompt_usage_exit() {
+    # No prompt arg and empty stdin → usage, exit 2.
+    local out rc
+    out=$(CHATI_NO_UPDATE_CHECK=1 bash "$_CHATI_BIN" -p </dev/null 2>&1); rc=$?
+    assert_eq "$rc" "2" "no-prompt exit code" \
+        && assert_match "$out" "Usage: chati -p" "usage shown"
+}
+run_test "chati -p with no prompt exits 2 with usage" test_prompt_usage_exit
+
+test_prompt_bad_num_ctx() {
+    local out rc
+    out=$(CHATI_NO_UPDATE_CHECK=1 bash "$_CHATI_BIN" -p --num-ctx abc "hi" 2>&1); rc=$?
+    assert_eq "$rc" "2" "bad num-ctx exit code" \
+        && assert_match "$out" "num-ctx must be a positive integer" "validation message"
+}
+run_test "chati -p rejects non-numeric --num-ctx" test_prompt_bad_num_ctx
+
+test_search_json_wiring() {
+    local blk; blk=$(awk '/^    --search\)/,/^        ;;/' "$_CHATI_BIN")
+    printf '%s' "$blk" | grep -q 'export SEARXNG_OUTPUT=json' \
+        && printf '%s' "$blk" | grep -q 'SEARXNG_MAX_RESULTS' \
+        && printf '%s' "$blk" | grep -q 'printf '\''%s\\n'\'' "\[\]"' \
+        || { echo "--search --json wiring missing (SEARXNG_OUTPUT / --max / [] empty)" >&2; return 1; }
+}
+run_test "chati --search wires --json, --max and empty []" test_search_json_wiring
+
+test_search_bad_max() {
+    local out rc
+    out=$(CHATI_NO_UPDATE_CHECK=1 bash "$_CHATI_BIN" --search --max abc foo 2>&1); rc=$?
+    assert_eq "$rc" "2" "bad --max exit code" \
+        && assert_match "$out" "--max must be a positive integer" "validation message"
+}
+run_test "chati --search rejects non-numeric --max" test_search_bad_max
+
+test_format_results_json_empty() {
+    local out; out=$(SEARXNG_OUTPUT=json format_search_results <<<'{"results":[]}')
+    assert_eq "$out" "" "json mode empty → empty string (lets classifier run)"
+}
+run_test "format_search_results --json keeps empty contract" test_format_results_json_empty
+
+test_format_results_json_honors_max() {
+    local out
+    out=$(SEARXNG_OUTPUT=json SEARXNG_MAX_RESULTS=1 format_search_results <<'JSON'
+{"results":[{"title":"A","content":"a","url":"https://a","engine":"e"},
+            {"title":"B","content":"b","url":"https://b","engine":"e"}]}
+JSON
+)
+    assert_eq "$(printf '%s' "$out" | jq -r 'length')" "1" "--max caps hit count"
+}
+run_test "format_search_results --json honors SEARXNG_MAX_RESULTS" test_format_results_json_honors_max
+
+# --- _ollama_chat_payload: num_ctx wiring for chati -p ------------------------
+# chati -p needs options.num_ctx (gemma4 returns empty at the default ctx for a
+# big prompt). The payload builder is split out so it is unit-testable with no
+# Ollama. No 4th arg → no options key (unchanged behavior for mola/decompose).
+test_ollama_payload_plain() {
+    local p; p=$(_ollama_chat_payload "m1" "hello")
+    assert_eq "$(printf '%s' "$p" | jq -r '.model')" "m1" "model" \
+        && assert_eq "$(printf '%s' "$p" | jq -r '.messages[0].content')" "hello" "prompt" \
+        && assert_eq "$(printf '%s' "$p" | jq -r '.stream')" "false" "stream off" \
+        && assert_eq "$(printf '%s' "$p" | jq -r 'has("options")')" "false" "no options when num_ctx absent"
+}
+run_test "_ollama_chat_payload omits options without num_ctx" test_ollama_payload_plain
+
+test_ollama_payload_num_ctx() {
+    local p; p=$(_ollama_chat_payload "m1" "hello" "40960")
+    assert_eq "$(printf '%s' "$p" | jq -r '.options.num_ctx')" "40960" "num_ctx in options (numeric)"
+}
+run_test "_ollama_chat_payload sets options.num_ctx when given" test_ollama_payload_num_ctx
+
 # --- _searxng_render_body: genuine-empty vs degraded-backend ---
 # The core of the --search "No results found for everything" fix: an empty
 # result set must be classified, not blindly reported as "No results found."

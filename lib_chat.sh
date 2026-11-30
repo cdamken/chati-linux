@@ -732,12 +732,29 @@ move_session_files() {
 #
 # Centralizes the curl + jq dance shared by mola (autorename, compress)
 # and lib_web.sh (decompose_query).
+# Build the /api/chat request body for a single user prompt (stream=false).
+# $3 (optional) = num_ctx: when set and numeric, adds options.num_ctx so a
+# caller (chati -p) can raise the context window. When ABSENT, no options key
+# is emitted at all — the request then reuses Ollama's already-loaded runner
+# for the model instead of spawning a second one at a different num_ctx (which,
+# with MAX_LOADED_MODELS=2, would evict a peer's resident model). Split out so
+# it is unit-testable with no Ollama.
+_ollama_chat_payload() {
+    local model="$1" prompt="$2" num_ctx="${3:-}"
+    if [[ -n "$num_ctx" ]]; then
+        jq -n --arg m "$model" --arg p "$prompt" --argjson nc "$num_ctx" \
+            '{model:$m, messages:[{role:"user", content:$p}], stream:false, options:{num_ctx:$nc}}'
+    else
+        jq -n --arg m "$model" --arg p "$prompt" \
+            '{model:$m, messages:[{role:"user", content:$p}], stream:false}'
+    fi
+}
+
 ollama_chat_oneshot() {
-    local model="$1" prompt="$2" timeout="${3:-${OLA_CURL_META_TIMEOUT:-60}}"
+    local model="$1" prompt="$2" timeout="${3:-${OLA_CURL_META_TIMEOUT:-60}}" num_ctx="${4:-}"
     [[ -z "$model" || -z "$prompt" ]] && return 1
     local payload
-    payload=$(jq -n --arg m "$model" --arg p "$prompt" \
-        '{model:$m, messages:[{role:"user", content:$p}], stream:false}') || return 1
+    payload=$(_ollama_chat_payload "$model" "$prompt" "$num_ctx") || return 1
     local response rc
     response=$(curl -s --max-time "$timeout" \
         -X POST "$OLLAMA_API/api/chat" \
