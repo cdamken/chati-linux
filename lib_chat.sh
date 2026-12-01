@@ -745,9 +745,14 @@ move_session_files() {
 # gemma4@40960 on snoopy6). Numeric (-1/0/300) → number; a duration ("5m") →
 # string. ABSENT → no keep_alive key (Ollama's own default applies).
 # Split out so it is unit-testable with no Ollama.
+# $2 is a FILE holding the prompt, read with `jq --rawfile`, NOT a string arg.
+# A large prompt (tens/hundreds of KB) passed as a `--arg` would blow the Linux
+# 128 KiB per-argument cap (MAX_ARG_STRLEN → "Argument list too long") and would
+# also sit in /proc/<pid>/cmdline for any local user while the call runs (the
+# prompt may carry private data such as a CV). --rawfile avoids both.
 _ollama_chat_payload() {
-    local model="$1" prompt="$2" num_ctx="${3:-}" keep_alive="${4:-}"
-    local -a a=(--arg m "$model" --arg p "$prompt")
+    local model="$1" prompt_file="$2" num_ctx="${3:-}" keep_alive="${4:-}"
+    local -a a=(--arg m "$model" --rawfile p "$prompt_file")
     local f='{model:$m, messages:[{role:"user", content:$p}], stream:false'
     if [[ -n "$num_ctx" ]]; then a+=(--argjson nc "$num_ctx"); f+=', options:{num_ctx:$nc}'; fi
     if [[ -n "$keep_alive" ]]; then
@@ -762,20 +767,25 @@ _ollama_chat_payload() {
 ollama_chat_oneshot() {
     local model="$1" prompt="$2" timeout="${3:-${OLA_CURL_META_TIMEOUT:-60}}" num_ctx="${4:-}" keep_alive="${5:-}"
     [[ -z "$model" || -z "$prompt" ]] && return 1
-    local payload
-    payload=$(_ollama_chat_payload "$model" "$prompt" "$num_ctx" "$keep_alive") || return 1
+    # Stage the prompt in a private temp file so NEITHER the prompt NOR the full
+    # JSON payload is ever a process argument: jq reads the prompt via --rawfile
+    # and curl reads the body from stdin (--data-binary @-). This lifts the
+    # 128 KiB-per-arg limit that broke large prompts on Linux and keeps the
+    # prompt out of /proc/<pid>/cmdline.
+    local pf; pf=$(mktemp "${TMPDIR:-/tmp}/chati_prompt.XXXXXX") || return 1
+    chmod 600 "$pf" 2>/dev/null
+    printf '%s' "$prompt" > "$pf"
     local response rc
-    response=$(curl -s --max-time "$timeout" \
-        -X POST "$OLLAMA_API/api/chat" \
-        -H "Content-Type: application/json" \
-        -d "$payload")
+    response=$(_ollama_chat_payload "$model" "$pf" "$num_ctx" "$keep_alive" \
+        | curl -s --max-time "$timeout" -X POST "$OLLAMA_API/api/chat" \
+            -H "Content-Type: application/json" --data-binary @-)
     rc=$?
-    # Distinguish a transport failure (curl non-zero: unreachable,
-    # timeout) from a reachable server that returned no usable content —
-    # both still return 1 to the caller, but the log says which, instead
-    # of `curl -s` swallowing the difference silently.
+    rm -f "$pf"
+    # Distinguish a transport failure (curl/jq non-zero: unreachable, timeout,
+    # bad payload) from a reachable server that returned no usable content —
+    # both still return 1 to the caller, but the log says which.
     if (( rc != 0 )); then
-        log_chat "ollama_chat_oneshot: curl transport failure (exit $rc, model=$model)"
+        log_chat "ollama_chat_oneshot: curl/jq transport failure (exit $rc, model=$model)"
         return 1
     fi
     local content
