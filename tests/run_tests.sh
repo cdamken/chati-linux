@@ -1130,6 +1130,44 @@ test_prompt_bad_num_ctx() {
 }
 run_test "chati -p rejects non-numeric --num-ctx" test_prompt_bad_num_ctx
 
+test_prompt_file_missing() {
+    # --prompt-file with an unreadable path → usage error (exit 2), no model call.
+    local out rc
+    out=$(CHATI_NO_UPDATE_CHECK=1 bash "$_CHATI_BIN" -p --prompt-file /no/such/chati/file.txt 2>&1); rc=$?
+    assert_eq "$rc" "2" "missing prompt-file exit code" \
+        && assert_match "$out" "cannot read prompt file" "error message"
+}
+run_test "chati -p --prompt-file errors on unreadable file" test_prompt_file_missing
+
+test_prompt_file_wiring() {
+    # Lock the flag + alias and the file>argv>stdin precedence in the -p handler.
+    local blk; blk=$(awk '/^    -p\|--prompt\)/,/^        exit 0 ;;/' "$_CHATI_BIN")
+    printf '%s' "$blk" | grep -q '\-pf|--prompt-file)' \
+        && printf '%s' "$blk" | grep -q 'cat -- "\$_pm_file"' \
+        && printf '%s' "$blk" | grep -q 'Prompt source precedence' \
+        || { echo "-pf/--prompt-file wiring missing in -p handler" >&2; return 1; }
+}
+run_test "chati -p wires --prompt-file/-pf with file>argv>stdin precedence" test_prompt_file_wiring
+
+test_prompt_keepalive_default() {
+    # The -p handler must default keep_alive to -1 (via CHATI_KEEP_ALIVE) and
+    # forward it to ollama_chat_oneshot, so a one-shot call never unloads a
+    # peer's pinned runner.
+    local blk; blk=$(awk '/^    -p\|--prompt\)/,/^        exit 0 ;;/' "$_CHATI_BIN")
+    printf '%s' "$blk" | grep -q '_pm_ka="${CHATI_KEEP_ALIVE:--1}"' \
+        && printf '%s' "$blk" | grep -q 'ollama_chat_oneshot .* "\$_pm_ka"' \
+        || { echo "-p must default keep_alive to -1 and forward \$_pm_ka" >&2; return 1; }
+}
+run_test "chati -p defaults keep_alive=-1 and forwards it" test_prompt_keepalive_default
+
+test_prompt_bad_keepalive() {
+    local out rc
+    out=$(CHATI_NO_UPDATE_CHECK=1 bash "$_CHATI_BIN" -p --keep-alive bogus "hi" 2>&1); rc=$?
+    assert_eq "$rc" "2" "bad keep-alive exit code" \
+        && assert_match "$out" "keep-alive must be" "validation message"
+}
+run_test "chati -p rejects an invalid --keep-alive" test_prompt_bad_keepalive
+
 test_search_json_wiring() {
     local blk; blk=$(awk '/^    --search\)/,/^        ;;/' "$_CHATI_BIN")
     printf '%s' "$blk" | grep -q 'export SEARXNG_OUTPUT=json' \
@@ -1182,6 +1220,31 @@ test_ollama_payload_num_ctx() {
     assert_eq "$(printf '%s' "$p" | jq -r '.options.num_ctx')" "40960" "num_ctx in options (numeric)"
 }
 run_test "_ollama_chat_payload sets options.num_ctx when given" test_ollama_payload_num_ctx
+
+# --- keep_alive wiring (don't unload a peer's pinned Ollama runner) -----------
+test_ollama_payload_no_keepalive() {
+    # 2-arg call (mola/decompose) must NOT emit keep_alive — unchanged behavior.
+    local p; p=$(_ollama_chat_payload "m1" "hello")
+    assert_eq "$(printf '%s' "$p" | jq -r 'has("keep_alive")')" "false" "no keep_alive when absent"
+}
+run_test "_ollama_chat_payload omits keep_alive by default" test_ollama_payload_no_keepalive
+
+test_ollama_payload_keepalive_numeric() {
+    # -1 must be a JSON NUMBER, not the string "-1" (Ollama treats them the same
+    # for -1/0 but a number is the correct type; a duration stays a string).
+    local p; p=$(_ollama_chat_payload "m1" "hello" "40960" "-1")
+    assert_eq "$(printf '%s' "$p" | jq -r '.keep_alive')" "-1" "keep_alive value" \
+        && assert_eq "$(printf '%s' "$p" | jq -r '.keep_alive | type')" "number" "keep_alive is numeric" \
+        && assert_eq "$(printf '%s' "$p" | jq -r '.options.num_ctx')" "40960" "num_ctx still present"
+}
+run_test "_ollama_chat_payload sets numeric keep_alive=-1" test_ollama_payload_keepalive_numeric
+
+test_ollama_payload_keepalive_duration() {
+    local p; p=$(_ollama_chat_payload "m1" "hello" "" "5m")
+    assert_eq "$(printf '%s' "$p" | jq -r '.keep_alive')" "5m" "duration keep_alive" \
+        && assert_eq "$(printf '%s' "$p" | jq -r '.keep_alive | type')" "string" "duration is a string"
+}
+run_test "_ollama_chat_payload keeps a duration keep_alive as string" test_ollama_payload_keepalive_duration
 
 # --- _searxng_render_body: genuine-empty vs degraded-backend ---
 # The core of the --search "No results found for everything" fix: an empty
