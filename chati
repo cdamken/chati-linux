@@ -279,7 +279,8 @@ case "${1:-}" in
         echo "Commands (dashed, so a bare word stays free for a parameter):"
         echo "  -p \"<prompt>\"        One-shot: send a prompt to the model, print only the reply"
         echo "                       (or pipe:  echo ... | chati -p). Flags: --model, --num-ctx,"
-        echo "                       --prompt-file/-pf FILE (read the prompt from a file)."
+        echo "                       --prompt-file/-pf FILE, --keep-alive V (default -1: keep the"
+        echo "                       model loaded, don't unload a peer's pinned runner)."
         echo "  --install [flags]    Install chati and its services (flags pass to the installer)."
         echo "  --upgrade            Update this checkout to the latest release (git pull + re-apply)."
         echo "  --webui              Start the OpenWebUI stack (Ollama + OpenWebUI)."
@@ -420,14 +421,21 @@ case "${1:-}" in
         #   --prompt-file F (alias -pf) read the prompt from file F instead of
         #                  argv/stdin — for a caller passing a large context
         #                  (tens of KB) without a giant argv or a pipe.
+        #   --keep-alive V how long Ollama keeps the model loaded after this
+        #                  call. DEFAULT -1 (keep loaded) so a one-shot call
+        #                  does NOT override a peer's `keep_alive:-1` pin and
+        #                  unload a shared runner (the last request's keep_alive
+        #                  wins). Env CHATI_KEEP_ALIVE overrides the default.
         shift
-        _pm_model=""; _pm_ctx=""; _pm_prompt=""; _pm_file=""
+        _pm_model=""; _pm_ctx=""; _pm_prompt=""; _pm_file=""; _pm_ka="${CHATI_KEEP_ALIVE:--1}"
         while [[ $# -gt 0 ]]; do
             case "$1" in
                 --model)           _pm_model="$2"; shift 2 ;;
                 --model=*)         _pm_model="${1#--model=}"; shift ;;
                 --num-ctx)         _pm_ctx="$2"; shift 2 ;;
                 --num-ctx=*)       _pm_ctx="${1#--num-ctx=}"; shift ;;
+                --keep-alive)      _pm_ka="$2"; shift 2 ;;
+                --keep-alive=*)    _pm_ka="${1#--keep-alive=}"; shift ;;
                 -pf|--prompt-file) _pm_file="$2"; shift 2 ;;
                 --prompt-file=*)   _pm_file="${1#--prompt-file=}"; shift ;;
                 --)                shift; _pm_prompt="$*"; break ;;
@@ -452,11 +460,14 @@ case "${1:-}" in
         if [[ -n "$_pm_ctx" && ! "$_pm_ctx" =~ ^[0-9]+$ ]]; then
             echo "chati -p: --num-ctx must be a positive integer" >&2; exit 2
         fi
+        if [[ -n "$_pm_ka" && ! "$_pm_ka" =~ ^(-?[0-9]+|[0-9]+[smh])$ ]]; then
+            echo "chati -p: --keep-alive must be -1, 0, seconds, or a duration like 5m" >&2; exit 2
+        fi
         if ! declare -f ollama_chat_oneshot >/dev/null 2>&1; then
             echo "chati: one-shot prompt unavailable (lib_chat.sh not loaded)." >&2; exit 1
         fi
         [[ -z "$_pm_model" ]] && _pm_model="$(active_model)"
-        _pm_out=$(ollama_chat_oneshot "$_pm_model" "$_pm_prompt" "${CHATI_PROMPT_TIMEOUT:-600}" "$_pm_ctx")
+        _pm_out=$(ollama_chat_oneshot "$_pm_model" "$_pm_prompt" "${CHATI_PROMPT_TIMEOUT:-600}" "$_pm_ctx" "$_pm_ka")
         if (( $? != 0 )); then
             echo "chati -p: model call failed or returned empty (model=$_pm_model)." >&2
             exit 1
