@@ -128,7 +128,22 @@ run_engine_vision() {
                   --argjson ctx "$ctx" \
                   '{model:$m, prompt:$p, images:[$img], stream:false, options:{num_ctx:$ctx}}')"
     rm -f "$b64file"
-    resp="$(printf '%s' "$body" | curl -s --max-time 300 "${OLLAMA_OCR_HOST}/api/generate" -d @- | jq -r '.response // empty')"
+    local raw done_reason pe ec
+    raw="$(printf '%s' "$body" | curl -s --max-time 300 "${OLLAMA_OCR_HOST}/api/generate" -d @-)"
+    resp="$(printf '%s' "$raw" | jq -r '.response // empty' 2>/dev/null)"
+    done_reason="$(printf '%s' "$raw" | jq -r '.done_reason // "?"' 2>/dev/null)"
+    pe="$(printf '%s' "$raw" | jq -r '.prompt_eval_count // "?"' 2>/dev/null)"
+    ec="$(printf '%s' "$raw" | jq -r '.eval_count // "?"' 2>/dev/null)"
+    # Per-call diagnostic to stderr. done_reason="length" means the model hit the
+    # end of its context window (num_ctx too small for image tokens + output), so
+    # the transcription is SILENTLY TRUNCATED — it reads like bad OCR but is really
+    # a num_ctx problem. Logging it per call makes that instantly diagnosable, and
+    # ties it to the exact num_ctx in use. prompt_eval = image tiles + prompt,
+    # eval = transcription length; the window must hold prompt_eval + eval.
+    echo "ℹ️  $ENGINE: done_reason=$done_reason prompt_eval=$pe eval=$ec num_ctx=$ctx" >&2
+    if [[ "$done_reason" == "length" ]]; then
+        echo "⚠️  $ENGINE: output TRUNCATED (done_reason=length) — num_ctx=$ctx too small for this page (prompt_eval=$pe + eval=$ec). Raise num_ctx (must match the gemma4 fleet standard on this host) or lower the DPI." >&2
+    fi
     if [[ -z "$resp" ]]; then
         echo "✗ Error: the $ENGINE engine returned no text (is Ollama running and '$model' pulled?)" >&2
         return 1

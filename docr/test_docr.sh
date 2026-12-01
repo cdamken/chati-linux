@@ -132,6 +132,16 @@ if grep -q 'rawfile img' "$DOCR" && ! grep -q -- '--arg img' "$DOCR"; then
 else
     bad "olmocr2 image via --rawfile" "still uses --arg img (128KB argv limit)"
 fi
+# D6: run_engine_vision must log done_reason + token counts per call, and warn
+# loudly on a `length` truncation (a short num_ctx silently cuts the page, which
+# otherwise looks like bad OCR and gets blamed on the model, not the window).
+if grep -q 'done_reason=\$done_reason' "$DOCR" \
+   && grep -q 'prompt_eval=\$pe' "$DOCR" \
+   && grep -q 'done_reason" == "length"' "$DOCR"; then
+    ok "run_engine_vision logs done_reason/counts and warns on truncation"
+else
+    bad "run_engine_vision logs done_reason per call" "missing diagnostic or length-warning"
+fi
 
 #------------------------------------------------------------------------------
 # Opt-in live engine tests

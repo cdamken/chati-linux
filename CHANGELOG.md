@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The version here tracks the **project/repo** as a whole. The `chati` CLI also
 carries its own internal version (shown by `chati --version`).
 
+## [1.44.2] - 2026-12-01
+
+### Added
+- **docr OCR logs `done_reason` + token counts per call.** `run_engine_vision`
+  (the gemma/olmocr2 vision path) now captures the full `/api/generate` response
+  and prints a one-line diagnostic to stderr: `done_reason`, `prompt_eval_count`
+  (image tiles + prompt), `eval_count` (transcription length), and the `num_ctx`
+  in use. On `done_reason=length` it prints a loud warning: that means the model
+  ran out of context window and the transcription was SILENTLY TRUNCATED, which
+  otherwise reads like bad OCR and gets blamed on the model instead of the too-small
+  `num_ctx`. Measured ceiling for a dense A4 page at 300 DPI (the default): about
+  1131 prompt_eval + 4785 eval, `done_reason=stop`. Image tokens scale with DPI;
+  transcription length scales with how much text is on the page.
+
 ## [1.44.1] - 2026-12-01
 
 ### Fixed
