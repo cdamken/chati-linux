@@ -742,7 +742,7 @@ move_session_files() {
 # because Ollama lets the LAST request's keep_alive win: a request with no (or a
 # short/0) keep_alive OVERRIDES another process's `keep_alive:-1` pin and makes
 # the shared runner expire. Passing -1 preserves a pinned peer runner (maizgen's
-# gemma4@40960 on snoopy6). Numeric (-1/0/300) → number; a duration ("5m") →
+# gemma4@32768 on snoopy6). Numeric (-1/0/300) → number; a duration ("5m") →
 # string. ABSENT → no keep_alive key (Ollama's own default applies).
 # Split out so it is unit-testable with no Ollama.
 # $2 is a FILE holding the prompt, read with `jq --rawfile`, NOT a string arg.
