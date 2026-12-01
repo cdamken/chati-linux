@@ -1205,9 +1205,23 @@ run_test "format_search_results --json honors SEARXNG_MAX_RESULTS" test_format_r
 # --- _ollama_chat_payload: num_ctx wiring for chati -p ------------------------
 # chati -p needs options.num_ctx (gemma4 returns empty at the default ctx for a
 # big prompt). The payload builder is split out so it is unit-testable with no
-# Ollama. No 4th arg → no options key (unchanged behavior for mola/decompose).
+# Ollama. No 3rd arg → no options key (unchanged behavior for mola/decompose).
+#
+# The builder reads the prompt from a FILE (jq --rawfile), never from an argv
+# string, so a large prompt can't hit Linux's 128 KiB-per-arg cap. _payload
+# stages the prompt in a temp file the way ollama_chat_oneshot does.
+_payload() {  # _payload <model> <prompt> [num_ctx] [keep_alive]
+    local f rc
+    f=$(mktemp "${TMPDIR:-/tmp}/t_prompt.XXXXXX") || return 1
+    printf '%s' "$2" > "$f"
+    _ollama_chat_payload "$1" "$f" "${3:-}" "${4:-}"
+    rc=$?
+    rm -f "$f"
+    return $rc
+}
+
 test_ollama_payload_plain() {
-    local p; p=$(_ollama_chat_payload "m1" "hello")
+    local p; p=$(_payload "m1" "hello")
     assert_eq "$(printf '%s' "$p" | jq -r '.model')" "m1" "model" \
         && assert_eq "$(printf '%s' "$p" | jq -r '.messages[0].content')" "hello" "prompt" \
         && assert_eq "$(printf '%s' "$p" | jq -r '.stream')" "false" "stream off" \
@@ -1216,7 +1230,7 @@ test_ollama_payload_plain() {
 run_test "_ollama_chat_payload omits options without num_ctx" test_ollama_payload_plain
 
 test_ollama_payload_num_ctx() {
-    local p; p=$(_ollama_chat_payload "m1" "hello" "40960")
+    local p; p=$(_payload "m1" "hello" "40960")
     assert_eq "$(printf '%s' "$p" | jq -r '.options.num_ctx')" "40960" "num_ctx in options (numeric)"
 }
 run_test "_ollama_chat_payload sets options.num_ctx when given" test_ollama_payload_num_ctx
@@ -1224,7 +1238,7 @@ run_test "_ollama_chat_payload sets options.num_ctx when given" test_ollama_payl
 # --- keep_alive wiring (don't unload a peer's pinned Ollama runner) -----------
 test_ollama_payload_no_keepalive() {
     # 2-arg call (mola/decompose) must NOT emit keep_alive — unchanged behavior.
-    local p; p=$(_ollama_chat_payload "m1" "hello")
+    local p; p=$(_payload "m1" "hello")
     assert_eq "$(printf '%s' "$p" | jq -r 'has("keep_alive")')" "false" "no keep_alive when absent"
 }
 run_test "_ollama_chat_payload omits keep_alive by default" test_ollama_payload_no_keepalive
@@ -1232,7 +1246,7 @@ run_test "_ollama_chat_payload omits keep_alive by default" test_ollama_payload_
 test_ollama_payload_keepalive_numeric() {
     # -1 must be a JSON NUMBER, not the string "-1" (Ollama treats them the same
     # for -1/0 but a number is the correct type; a duration stays a string).
-    local p; p=$(_ollama_chat_payload "m1" "hello" "40960" "-1")
+    local p; p=$(_payload "m1" "hello" "40960" "-1")
     assert_eq "$(printf '%s' "$p" | jq -r '.keep_alive')" "-1" "keep_alive value" \
         && assert_eq "$(printf '%s' "$p" | jq -r '.keep_alive | type')" "number" "keep_alive is numeric" \
         && assert_eq "$(printf '%s' "$p" | jq -r '.options.num_ctx')" "40960" "num_ctx still present"
@@ -1240,11 +1254,26 @@ test_ollama_payload_keepalive_numeric() {
 run_test "_ollama_chat_payload sets numeric keep_alive=-1" test_ollama_payload_keepalive_numeric
 
 test_ollama_payload_keepalive_duration() {
-    local p; p=$(_ollama_chat_payload "m1" "hello" "" "5m")
+    local p; p=$(_payload "m1" "hello" "" "5m")
     assert_eq "$(printf '%s' "$p" | jq -r '.keep_alive')" "5m" "duration keep_alive" \
         && assert_eq "$(printf '%s' "$p" | jq -r '.keep_alive | type')" "string" "duration is a string"
 }
 run_test "_ollama_chat_payload keeps a duration keep_alive as string" test_ollama_payload_keepalive_duration
+
+# --- large prompt: the --rawfile path must not hit the 128 KiB argv cap -------
+# Regression for the Linux MAX_ARG_STRLEN bug: a ~200 KB prompt as a jq --arg
+# string dies with "Argument list too long". Via --rawfile (a file) it builds
+# fine and round-trips byte-for-byte. macOS doesn't enforce the cap, so this
+# test proves the file path is wired, not the cap itself.
+test_ollama_payload_large_prompt() {
+    local big; big=$(printf 'x%.0s' {1..200000})   # 200 000 bytes, > 128 KiB
+    local p; p=$(_payload "m1" "$big" "40960") || { echo "payload build failed on 200KB prompt" >&2; return 1; }
+    local got_len
+    got_len=$(printf '%s' "$p" | jq -r '.messages[0].content | length')
+    assert_eq "$got_len" "200000" "200KB prompt survives --rawfile round-trip" \
+        && assert_eq "$(printf '%s' "$p" | jq -r '.options.num_ctx')" "40960" "num_ctx still set"
+}
+run_test "_ollama_chat_payload carries a >128 KiB prompt via --rawfile" test_ollama_payload_large_prompt
 
 # --- _searxng_render_body: genuine-empty vs degraded-backend ---
 # The core of the --search "No results found for everything" fix: an empty

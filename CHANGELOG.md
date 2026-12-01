@@ -7,6 +7,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The version here tracks the **project/repo** as a whole. The `chati` CLI also
 carries its own internal version (shown by `chati --version`).
 
+## [1.44.1] - 2026-12-01
+
+### Fixed
+- **Large one-shot prompts no longer hit the Linux 128 KiB argv cap, and the
+  prompt stays out of the process list.** `ollama_chat_oneshot` used to build the
+  JSON payload with `jq --arg p "$prompt"` and post it with `curl -d "$payload"`.
+  On Linux a single argument is capped at 128 KiB (`MAX_ARG_STRLEN`), so a prompt
+  past that failed with "Argument list too long" — the 1.44.0 note claiming a
+  ~160 KB prompt "runs clean via argv" was wrong; it only passed on macOS, which
+  does not enforce the cap. The prompt (which for a caller like career-ops
+  carries a CV) was also visible in `/proc/<pid>/cmdline` for the minutes the
+  call ran. Now the prompt is staged in a `0600` temp file, jq reads it with
+  `--rawfile`, and curl reads the payload from stdin (`--data-binary @-`): no
+  per-argument size limit and nothing sensitive in argv. `--prompt-file` is now
+  truly unbounded. Added a >128 KiB payload regression test.
+
 ## [1.44.0] - 2026-12-01
 
 ### Added
