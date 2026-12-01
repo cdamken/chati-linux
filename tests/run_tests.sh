@@ -1130,6 +1130,25 @@ test_prompt_bad_num_ctx() {
 }
 run_test "chati -p rejects non-numeric --num-ctx" test_prompt_bad_num_ctx
 
+test_prompt_file_missing() {
+    # --prompt-file with an unreadable path → usage error (exit 2), no model call.
+    local out rc
+    out=$(CHATI_NO_UPDATE_CHECK=1 bash "$_CHATI_BIN" -p --prompt-file /no/such/chati/file.txt 2>&1); rc=$?
+    assert_eq "$rc" "2" "missing prompt-file exit code" \
+        && assert_match "$out" "cannot read prompt file" "error message"
+}
+run_test "chati -p --prompt-file errors on unreadable file" test_prompt_file_missing
+
+test_prompt_file_wiring() {
+    # Lock the flag + alias and the file>argv>stdin precedence in the -p handler.
+    local blk; blk=$(awk '/^    -p\|--prompt\)/,/^        exit 0 ;;/' "$_CHATI_BIN")
+    printf '%s' "$blk" | grep -q '\-pf|--prompt-file)' \
+        && printf '%s' "$blk" | grep -q 'cat -- "\$_pm_file"' \
+        && printf '%s' "$blk" | grep -q 'Prompt source precedence' \
+        || { echo "-pf/--prompt-file wiring missing in -p handler" >&2; return 1; }
+}
+run_test "chati -p wires --prompt-file/-pf with file>argv>stdin precedence" test_prompt_file_wiring
+
 test_search_json_wiring() {
     local blk; blk=$(awk '/^    --search\)/,/^        ;;/' "$_CHATI_BIN")
     printf '%s' "$blk" | grep -q 'export SEARXNG_OUTPUT=json' \

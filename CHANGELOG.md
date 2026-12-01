@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The version here tracks the **project/repo** as a whole. The `chati` CLI also
 carries its own internal version (shown by `chati --version`).
 
+## [1.44.0] - 2026-12-01
+
+### Added
+- **`chati -p --prompt-file FILE` (alias `-pf`)** reads the one-shot prompt from
+  a file instead of argv or stdin. For a caller that drives `chati -p` with a
+  large self-contained context (tens of KB: a mode + a CV + an inline report),
+  this avoids a giant argv or managing a pipe. Precedence: `--prompt-file` >
+  argument > stdin. Verified: a ~160 KB prompt runs clean via argv, stdin, and
+  file; stdout carries only the model reply, diagnostics go to stderr, exit
+  stays `0` ok / `1` model-or-backend failure / `2` usage. `chati -p` injects no
+  system prompt or template (single `user` message), so a caller owns the whole
+  prompt without a `--raw` flag.
+
 ## [1.43.0] - 2026-11-30
 
 ### Added

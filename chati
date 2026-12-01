@@ -30,7 +30,7 @@ if [[ -n "$_subpath" ]]; then
 fi
 unset _subpath
 
-CHATI_VERSION="1.43.0"
+CHATI_VERSION="1.44.0"
 
 show_version() { echo "chati $CHATI_VERSION"; }
 
@@ -278,7 +278,8 @@ case "${1:-}" in
         echo ""
         echo "Commands (dashed, so a bare word stays free for a parameter):"
         echo "  -p \"<prompt>\"        One-shot: send a prompt to the model, print only the reply"
-        echo "                       (or pipe:  echo ... | chati -p). Flags: --model, --num-ctx."
+        echo "                       (or pipe:  echo ... | chati -p). Flags: --model, --num-ctx,"
+        echo "                       --prompt-file/-pf FILE (read the prompt from a file)."
         echo "  --install [flags]    Install chati and its services (flags pass to the installer)."
         echo "  --upgrade            Update this checkout to the latest release (git pull + re-apply)."
         echo "  --webui              Start the OpenWebUI stack (Ollama + OpenWebUI)."
@@ -416,26 +417,36 @@ case "${1:-}" in
         #                  a custom num_ctx makes Ollama spawn a second runner
         #                  for the model, which can evict a peer's resident one
         #                  (MAX_LOADED_MODELS). Only pass it when you mean to.
+        #   --prompt-file F (alias -pf) read the prompt from file F instead of
+        #                  argv/stdin — for a caller passing a large context
+        #                  (tens of KB) without a giant argv or a pipe.
         shift
-        _pm_model=""; _pm_ctx=""; _pm_prompt=""
+        _pm_model=""; _pm_ctx=""; _pm_prompt=""; _pm_file=""
         while [[ $# -gt 0 ]]; do
             case "$1" in
-                --model)     _pm_model="$2"; shift 2 ;;
-                --model=*)   _pm_model="${1#--model=}"; shift ;;
-                --num-ctx)   _pm_ctx="$2"; shift 2 ;;
-                --num-ctx=*) _pm_ctx="${1#--num-ctx=}"; shift ;;
-                --)          shift; _pm_prompt="$*"; break ;;
-                --*)         echo "chati -p: unknown flag '$1' (try: chati --help)" >&2; exit 2 ;;
-                *)           _pm_prompt="$*"; break ;;
+                --model)           _pm_model="$2"; shift 2 ;;
+                --model=*)         _pm_model="${1#--model=}"; shift ;;
+                --num-ctx)         _pm_ctx="$2"; shift 2 ;;
+                --num-ctx=*)       _pm_ctx="${1#--num-ctx=}"; shift ;;
+                -pf|--prompt-file) _pm_file="$2"; shift 2 ;;
+                --prompt-file=*)   _pm_file="${1#--prompt-file=}"; shift ;;
+                --)                shift; _pm_prompt="$*"; break ;;
+                --*)               echo "chati -p: unknown flag '$1' (try: chati --help)" >&2; exit 2 ;;
+                *)                 _pm_prompt="$*"; break ;;
             esac
         done
-        # No prompt on argv → read it from stdin when piped (echo ... | chati -p).
-        if [[ -z "$_pm_prompt" && ! -t 0 ]]; then
+        # Prompt source precedence: --prompt-file > argument > stdin (pipe).
+        if [[ -n "$_pm_file" ]]; then
+            if [[ ! -r "$_pm_file" ]]; then
+                echo "chati -p: cannot read prompt file '$_pm_file'" >&2; exit 2
+            fi
+            _pm_prompt="$(cat -- "$_pm_file")"
+        elif [[ -z "$_pm_prompt" && ! -t 0 ]]; then
             _pm_prompt="$(cat)"
         fi
         if [[ -z "$_pm_prompt" ]]; then
-            echo "Usage: chati -p \"<prompt>\"   (or:  echo ... | chati -p)" >&2
-            echo "Sends one prompt to the model and prints only the reply. Flags: --model NAME, --num-ctx N." >&2
+            echo "Usage: chati -p \"<prompt>\"   (or:  echo ... | chati -p, or --prompt-file FILE)" >&2
+            echo "Sends one prompt to the model and prints only the reply. Flags: --model NAME, --num-ctx N, --prompt-file/-pf FILE." >&2
             exit 2
         fi
         if [[ -n "$_pm_ctx" && ! "$_pm_ctx" =~ ^[0-9]+$ ]]; then
