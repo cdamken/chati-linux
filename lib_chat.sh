@@ -754,6 +754,19 @@ _ollama_chat_payload() {
     local model="$1" prompt_file="$2" num_ctx="${3:-}" keep_alive="${4:-}"
     local -a a=(--arg m "$model" --rawfile p "$prompt_file")
     local f='{model:$m, messages:[{role:"user", content:$p}], stream:false'
+    # think: gemma4 (and other reasoning models) THINK by default on /api/chat
+    # in Ollama >=0.40, burning ~1700 extra output tokens and 6-8x the latency
+    # for the NON-reasoning one-shots this builder serves (chati -p covers/evals,
+    # mola autorename/compress, web decompose). We emit `think` only when
+    # OLA_THINK is explicitly SET, so general `chati -p` with an exotic/
+    # non-thinking model (where a `think` field would 400) stays unchanged:
+    #   OLA_THINK=0 -> think:false (fast)
+    #   OLA_THINK=1 -> think:true  (honors interactive /think)
+    #   unset       -> no think key (legacy behavior)
+    if [[ -n "${OLA_THINK:-}" ]]; then
+        if [[ "$OLA_THINK" == 1 ]]; then a+=(--argjson tk true); else a+=(--argjson tk false); fi
+        f+=', think:$tk'
+    fi
     if [[ -n "$num_ctx" ]]; then a+=(--argjson nc "$num_ctx"); f+=', options:{num_ctx:$nc}'; fi
     if [[ -n "$keep_alive" ]]; then
         if [[ "$keep_alive" =~ ^-?[0-9]+$ ]]; then a+=(--argjson ka "$keep_alive")
