@@ -32,6 +32,30 @@ carries its own internal version (shown by `chati --version`).
   starts with it OFF, so chati never auto-runs commands on startup without you
   arming it that run (U6). `save_user_settings` scrubs it on the way out.
 
+## [1.45.0] - 2026-12-03
+
+### Fixed
+- **Shell Mode no longer runs away.** Three faults let a small model turn a plain
+  chat into a loop that could overflow the model's context (a hard HTTP 400 in
+  Ollama >=0.40, which used to truncate silently):
+  - **Over-triggering.** The agent prompt demanded `[EXEC: ...]` with "no
+    exceptions", so `hola` became `[EXEC: cat hola]`. New rule 0 carves out
+    greetings, small talk, and questions answerable from the conversation: those
+    are plain-prose turns with no command. A dead `/a` toggle reference (the real
+    command is `/s`) was corrected.
+  - **No brake on the loop.** The autonomous `[EXEC:]` loop had no limit, so a
+    denied command was retried dozens of times (`hola` was denied 52x in one saved
+    session). New `agent_loop_limit_hit` stops after `CHATI_AGENT_MAX_DENIALS`
+    consecutive denials (default 3) or `CHATI_AGENT_MAX_STEPS` total steps
+    (default 25), handing control back to the user.
+  - **Context-recall went to disk.** Asked to summarize the conversation, the
+    model ran shell commands to "find" it. The prompt now says the history is
+    already in context and must be read there, never fetched from disk.
+- **Tighter default output cap.** `cap_model_output`'s default drops from 100000
+  to 24000 characters (~6k tokens), sized for the shared 32768-token window, so a
+  single `ls -R` / `cat biglog` can't push the prompt past `num_ctx`. Override
+  with `OLA_EXEC_OUTPUT_MAX`.
+
 ## [1.44.2] - 2026-12-01
 
 ### Added
