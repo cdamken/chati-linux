@@ -483,35 +483,30 @@ test_no_retired_ailocal_hints() {
 }
 run_test "no retired 'ailocal <cmd>' hints in user messages" test_no_retired_ailocal_hints
 
-test_sticky_global_settings() {
+test_toggles_are_user_global_sticky() {
     cd "$PROJECT_DIR" || return 1
     local f="$PROJECT_DIR/chati"
-    # Structure: the flag, the key, the command, and the load/save branches.
-    grep -q 'GLOBAL_SETTINGS="OFF"' "$f" \
-        || { echo "GLOBAL_SETTINGS flag should default OFF" >&2; return 1; }
-    grep -q 'GLOBAL_SETTINGS ' "$f" \
-        || { echo "GLOBAL_SETTINGS must be a persisted settings key" >&2; return 1; }
-    grep -qE '^\s+/sticky\)' "$f" \
-        || { echo "chati should define a /sticky command" >&2; return 1; }
-    awk '/^persist_session_settings\(\)/{f=1} f&&/GLOBAL_SETTINGS.*ON/{print;exit}' "$f" | grep -q ON \
-        || { echo "persist must write the shared file in global mode" >&2; return 1; }
-    awk '/^load_active_settings\(\)/{f=1} f&&/GLOBAL_SETTINGS.*ON.*return/{print;exit}' "$f" | grep -q return \
-        || { echo "load must skip the per-session overlay in global mode" >&2; return 1; }
-    # Functional: in an isolated data home, /sticky on keeps shell across /new.
+    # The sticky/global model is GONE: toggles follow the user, not the session,
+    # so there is no GLOBAL_SETTINGS flag and no /sticky command any more. (A bare
+    # mention in a comment about retired keys is fine; code is not.)
+    if grep -vE '^\s*#' "$f" | grep -q 'GLOBAL_SETTINGS'; then
+        echo "GLOBAL_SETTINGS should be fully removed from code (toggles are user-global now)" >&2; return 1
+    fi
+    if grep -qE '^\s+/sticky\)' "$f"; then
+        echo "/sticky command should be removed" >&2; return 1
+    fi
+    # Functional: in an isolated data home, arming Shell (/s) survives a session
+    # change (/session new) — the status banner still reports shell on.
     local d; d=$(mktemp -d)
     local out
     # Hermetic: own data home, no GitHub update check, no real .env (localhost).
     out=$(CHATI_DATA_HOME="$d/data" CHAT_ENV="$d/noenv" CHATI_NO_UPDATE_CHECK=1 \
-          bash -c 'printf "/sticky on\n/s\n/new\n/bye\n" | "'"$f"'" 2>/dev/null')
+          bash -c 'printf "/s\n/session new\n/bye\n" | "'"$f"'" 2>/dev/null')
     rm -rf "$d"
-    printf '%s' "$out" | grep -q 'Sticky config ON' \
-        || { echo "/sticky on should confirm" >&2; return 1; }
-    # The "Shell mode is OFF in this session" warning must NOT appear after /new.
-    if printf '%s' "$out" | grep -q 'Shell mode is OFF in this session'; then
-        echo "sticky mode should not reset shell on /new" >&2; return 1
-    fi
+    printf '%s' "$out" | grep -q 'shell on' \
+        || { echo "Shell should stay armed (status banner 'shell on') after /session new" >&2; return 1; }
 }
-run_test "sticky mode shares one config across all sessions (no per-session reset)" test_sticky_global_settings
+run_test "toggles are user-global and sticky across session changes" test_toggles_are_user_global_sticky
 
 test_upgrade_can_track_git_ref() {
     cd "$PROJECT_DIR" || return 1
@@ -1946,25 +1941,16 @@ test_active_model_two_tier() {
 }
 run_test "active_model: per-terminal choice with global fallback" test_active_model_two_tier
 
-# --- per-session settings persistence (#37) ---
+# --- user-global settings (toggles follow the user, not the session) ---
 eval "$(awk '/^CHATI_SETTINGS_KEYS=/,/\)/' "$PROJECT_DIR/chati")"
 eval "$(awk '/^ansi_color\(\) \{/,/^}$/' "$PROJECT_DIR/chati")"
 eval "$(awk '/^settings_write\(\) \{/,/^}$/' "$PROJECT_DIR/chati")"
-eval "$(awk '/^settings_write_global\(\) \{/,/^}$/' "$PROJECT_DIR/chati")"
 eval "$(awk '/^settings_read\(\) \{/,/^}$/' "$PROJECT_DIR/chati")"
-eval "$(awk '/^load_active_settings\(\) \{/,/^}$/' "$PROJECT_DIR/chati")"
-eval "$(awk '/^persist_session_settings\(\) \{/,/^}$/' "$PROJECT_DIR/chati")"
-eval "$(awk '/^reload_settings_announce\(\) \{/,/^}$/' "$PROJECT_DIR/chati")"
+eval "$(awk '/^save_user_settings\(\) \{/,/^}$/' "$PROJECT_DIR/chati")"
+eval "$(awk '/^load_user_settings\(\) /' "$PROJECT_DIR/chati")"
 
-# Factory baseline used by the #60 tests below.
-_write_builtin_baseline() {
-    FORCE_LANG=auto WEB_MODE=OFF THINK_MODE=OFF AGENT_MODE=OFF AGENT_AUTOACCEPT=OFF \
-        USER_COLOR_NAME=cyan AI_COLOR_NAME=default
-    settings_write "$BUILTIN_SETTINGS_FILE"
-}
-
-test_session_settings_roundtrip() {
-    local f="$SANDBOX/A_settings"
+test_user_settings_roundtrip() {
+    local f="$SANDBOX/user_settings_a"
     FORCE_LANG=es WEB_MODE=ON THINK_MODE=OFF AGENT_MODE=ON AGENT_AUTOACCEPT=OFF \
         USER_COLOR_NAME=cyan AI_COLOR_NAME=green
     settings_write "$f"
@@ -1975,117 +1961,53 @@ test_session_settings_roundtrip() {
         && assert_eq "$AGENT_MODE" "ON" "shell restored" \
         && assert_eq "$AI_COLOR_NAME" "green" "ai color restored"
 }
-run_test "per-session settings round-trip (write then read)" test_session_settings_roundtrip
+run_test "user settings round-trip (write then read)" test_user_settings_roundtrip
 
-# U6: the GLOBAL defaults file (inherited by every new session) must never carry
-# auto-accept ON — otherwise sticky/`/defaults save` would silently arm "run every
-# command without asking" in fresh sessions. Shell mode may persist; auto-accept
-# must be forced OFF on the way out.
-test_global_defaults_never_persist_autoaccept() {
-    local f="$SANDBOX/defaults_settings"
+# U6: the persisted user-settings file must never carry auto-accept ON — a FRESH
+# launch always starts with "run every command without asking" OFF, even if the
+# user had armed /sY when they quit. save_user_settings scrubs it on the way out
+# while leaving the LIVE toggle untouched for the rest of this run. Shell /s does
+# persist.
+test_save_user_settings_scrubs_autoaccept() {
+    local f="$SANDBOX/user_settings_u6"
+    USER_SETTINGS_FILE="$f"
     FORCE_LANG=auto WEB_MODE=OFF THINK_MODE=OFF AGENT_MODE=ON AGENT_AUTOACCEPT=ON \
         USER_COLOR_NAME=cyan AI_COLOR_NAME=default
-    settings_write_global "$f"
-    # The live toggle is untouched for THIS session...
-    assert_eq "$AGENT_AUTOACCEPT" "ON" "live auto-accept not disturbed by the write" || return 1
-    # ...but the inherited file has it OFF, while shell mode is preserved.
+    save_user_settings
+    # The live toggle is untouched for THIS run...
+    assert_eq "$AGENT_AUTOACCEPT" "ON" "live auto-accept not disturbed by the save" || return 1
+    # ...but the file written for the next launch has it OFF, shell preserved.
     grep -q '^AGENT_AUTOACCEPT=OFF$' "$f" \
-        || { echo "global defaults must persist AGENT_AUTOACCEPT=OFF" >&2; return 1; }
+        || { echo "saved settings must force AGENT_AUTOACCEPT=OFF" >&2; return 1; }
     grep -q '^AGENT_MODE=ON$' "$f" \
-        || { echo "global defaults should still carry shell mode" >&2; return 1; }
-    # And no code path writes the defaults file with the un-scrubbed writer.
-    if grep -qE 'settings_write "\$DEFAULTS_SETTINGS_FILE"' "$PROJECT_DIR/chati"; then
-        echo "DEFAULTS_SETTINGS_FILE must be written via settings_write_global only" >&2; return 1
-    fi
+        || { echo "saved settings should still carry shell mode" >&2; return 1; }
+    # The user file is only ever written through save_user_settings: the single
+    # settings_write "$USER_SETTINGS_FILE" in the code lives inside that function.
+    local n
+    n=$(grep -cE 'settings_write "\$USER_SETTINGS_FILE"' "$PROJECT_DIR/chati")
+    [[ "$n" == "1" ]] \
+        || { echo "USER_SETTINGS_FILE should be written in exactly one place (save_user_settings); found $n" >&2; return 1; }
 }
-run_test "global defaults never persist auto-accept ON (U6)" test_global_defaults_never_persist_autoaccept
+run_test "saved user settings never persist auto-accept ON (U6)" test_save_user_settings_scrubs_autoaccept
 
-test_settings_is_a_companion() {
-    case " ${SESSION_COMPANION_SUFFIXES[*]} " in
-        *" _settings "*) : ;;
-        *) echo "_settings missing from SESSION_COMPANION_SUFFIXES" >&2; return 1 ;;
-    esac
+# Toggles are user-global: load_user_settings restores whatever was saved (shell
+# included), so a session change never resets them. A fresh launch inherits the
+# scrubbed file, i.e. auto-accept OFF but shell as left.
+test_load_user_settings_restores_sticky() {
+    local f="$SANDBOX/user_settings_load"
+    USER_SETTINGS_FILE="$f"
+    FORCE_LANG=de WEB_MODE=ON THINK_MODE=ON AGENT_MODE=ON AGENT_AUTOACCEPT=ON \
+        USER_COLOR_NAME=cyan AI_COLOR_NAME=default
+    save_user_settings                                   # writes file (auto-accept scrubbed)
+    FORCE_LANG=auto WEB_MODE=OFF THINK_MODE=OFF AGENT_MODE=OFF AGENT_AUTOACCEPT=OFF
+    load_user_settings                                   # simulate a fresh launch
+    assert_eq "$FORCE_LANG" "de" "lang persisted" \
+        && assert_eq "$WEB_MODE" "ON" "web persisted" \
+        && assert_eq "$THINK_MODE" "ON" "think persisted" \
+        && assert_eq "$AGENT_MODE" "ON" "shell persisted" \
+        && assert_eq "$AGENT_AUTOACCEPT" "OFF" "auto-accept starts OFF on a fresh launch (U6)"
 }
-run_test "_settings travels with rename/delete (companion suffix)" test_settings_is_a_companion
-
-test_new_session_resets_to_builtin() {
-    # #60: a session with NO saved settings must reset to the factory baseline,
-    # not inherit the toggles of the session we were just in (and never leave
-    # Shell/auto-accept silently armed on a fresh session).
-    BUILTIN_SETTINGS_FILE="$SANDBOX/builtin_a"
-    DEFAULTS_SETTINGS_FILE="$SANDBOX/no_defaults_a"     # absent on purpose
-    HISTORY_DIR="$SANDBOX/hist_a"; mkdir -p "$HISTORY_DIR"
-    PREVIOUS_FILE="$SANDBOX/prev_a"
-    _write_builtin_baseline
-    # previous session had turned everything ON; now land on a brand-new session
-    WEB_MODE=ON THINK_MODE=ON AGENT_MODE=ON AGENT_AUTOACCEPT=ON FORCE_LANG=es
-    echo "brand_new_session" > "$PREVIOUS_FILE"          # no _settings file for it
-    load_active_settings
-    assert_eq "$WEB_MODE" "OFF" "web reset" \
-        && assert_eq "$THINK_MODE" "OFF" "think reset" \
-        && assert_eq "$AGENT_MODE" "OFF" "shell reset (safety)" \
-        && assert_eq "$AGENT_AUTOACCEPT" "OFF" "auto-accept reset (safety)" \
-        && assert_eq "$FORCE_LANG" "auto" "lang reset"
-}
-run_test "new session resets toggles to factory baseline (#60)" test_new_session_resets_to_builtin
-
-
-test_returning_session_restores_own() {
-    # #60: returning to a session that HAS saved settings restores ITS values
-    # on top of the factory reset.
-    BUILTIN_SETTINGS_FILE="$SANDBOX/builtin_b"
-    DEFAULTS_SETTINGS_FILE="$SANDBOX/no_defaults_b"     # absent on purpose
-    HISTORY_DIR="$SANDBOX/hist_b"; mkdir -p "$HISTORY_DIR"
-    PREVIOUS_FILE="$SANDBOX/prev_b"
-    _write_builtin_baseline
-    echo "sessA" > "$PREVIOUS_FILE"
-    WEB_MODE=ON THINK_MODE=OFF; settings_write "$HISTORY_DIR/sessA_settings"
-    WEB_MODE=OFF THINK_MODE=ON                          # pretend we drifted away
-    load_active_settings                                 # active session is still sessA
-    assert_eq "$WEB_MODE" "ON" "restored web=ON" \
-        && assert_eq "$THINK_MODE" "OFF" "restored think=OFF"
-}
-run_test "returning to a saved session restores its settings (#60)" test_returning_session_restores_own
-
-test_switch_keeps_shell_and_autoaccept() {
-    # Carlos's call: once armed, Shell and auto-accept stay armed across /new,
-    # /switch and /back until the user turns them off. The state is announced,
-    # never silent, and is written into the session we land on. Other toggles
-    # still follow the session. Per-session mode (not /sticky) for this path.
-    BUILTIN_SETTINGS_FILE="$SANDBOX/builtin_c"
-    DEFAULTS_SETTINGS_FILE="$SANDBOX/no_defaults_c"     # absent on purpose
-    HISTORY_DIR="$SANDBOX/hist_c"; mkdir -p "$HISTORY_DIR"
-    PREVIOUS_FILE="$SANDBOX/prev_c"
-    GLOBAL_SETTINGS=OFF                                  # per-session persistence path
-    _write_builtin_baseline
-    echo "brand_new_session" > "$PREVIOUS_FILE"          # no _settings yet
-    AGENT_MODE=ON AGENT_AUTOACCEPT=ON WEB_MODE=ON        # user had armed /sY before /new
-    # Run in THIS shell (not $(...)) so the reload actually mutates the toggles,
-    # capturing the announcement via a file instead of a subshell.
-    local out; reload_settings_announce > "$SANDBOX/announce_c" 2>&1; out=$(cat "$SANDBOX/announce_c")
-    assert_eq "$AGENT_MODE" "ON" "shell stays ON after a session change" \
-        && assert_eq "$AGENT_AUTOACCEPT" "ON" "auto-accept stays ON after a session change" \
-        && assert_eq "$WEB_MODE" "OFF" "other toggles still follow the session" \
-        && assert_match "$out" "AUTO-ACCEPT is still ON" "armed auto-accept is announced" \
-        && grep -q '^AGENT_AUTOACCEPT=ON$' "$HISTORY_DIR/brand_new_session_settings" \
-        || return 1
-    # Shell ON without auto-accept: stays in verification mode, announced as such.
-    echo "another_session" > "$PREVIOUS_FILE"
-    AGENT_MODE=ON AGENT_AUTOACCEPT=OFF
-    reload_settings_announce > "$SANDBOX/announce_c2" 2>&1; out=$(cat "$SANDBOX/announce_c2")
-    assert_eq "$AGENT_MODE" "ON" "shell stays ON" \
-        && assert_eq "$AGENT_AUTOACCEPT" "OFF" "auto-accept stays OFF" \
-        && assert_match "$out" "Shell mode is still ON" "shell state announced" || return 1
-    # Both off: an old session that had them ON cannot re-arm them, nothing announced.
-    echo "sess_with_on" > "$PREVIOUS_FILE"
-    AGENT_MODE=ON AGENT_AUTOACCEPT=ON; settings_write "$HISTORY_DIR/sess_with_on_settings"
-    AGENT_MODE=OFF AGENT_AUTOACCEPT=OFF                  # user turned them off, then switched back
-    reload_settings_announce > "$SANDBOX/announce_c3" 2>&1; out=$(cat "$SANDBOX/announce_c3")
-    assert_eq "$AGENT_MODE" "OFF" "an old session cannot re-arm shell" \
-        && assert_eq "$AGENT_AUTOACCEPT" "OFF" "an old session cannot re-arm auto-accept" \
-        && assert_eq "$out" "" "nothing announced when nothing is armed"
-}
-run_test "Shell and auto-accept stay as the user left them across session changes" test_switch_keeps_shell_and_autoaccept
+run_test "user-global toggles persist across launches, auto-accept excepted" test_load_user_settings_restores_sticky
 
 test_lang_codes_map_to_full_names() {
     # A bare code in "Respond ONLY in ar" is ambiguous — small models sometimes
