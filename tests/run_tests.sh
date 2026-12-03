@@ -1235,6 +1235,32 @@ test_ollama_payload_num_ctx() {
 }
 run_test "_ollama_chat_payload sets options.num_ctx when given" test_ollama_payload_num_ctx
 
+# --- think wiring (gemma4 thinks by default on /api/chat; waste for one-shots) -
+test_ollama_payload_think_unset() {
+    # OLA_THINK unset -> no think key at all (legacy; safe for non-thinking models).
+    local OLA_THINK; unset OLA_THINK
+    local p; p=$(_payload "m1" "hello")
+    assert_eq "$(printf '%s' "$p" | jq -r 'has("think")')" "false" "no think key when OLA_THINK unset"
+}
+run_test "_ollama_chat_payload omits think when OLA_THINK unset" test_ollama_payload_think_unset
+
+test_ollama_payload_think_off() {
+    # OLA_THINK=0 -> think:false (fast one-shots).
+    local OLA_THINK=0
+    local p; p=$(_payload "m1" "hello")
+    assert_eq "$(printf '%s' "$p" | jq -r '.think')" "false" "think:false when OLA_THINK=0" \
+        && assert_eq "$(printf '%s' "$p" | jq -r '.think | type')" "boolean" "think is a JSON boolean"
+}
+run_test "_ollama_chat_payload sets think:false when OLA_THINK=0" test_ollama_payload_think_off
+
+test_ollama_payload_think_on() {
+    # OLA_THINK=1 -> think:true (honors interactive /think).
+    local OLA_THINK=1
+    local p; p=$(_payload "m1" "hello")
+    assert_eq "$(printf '%s' "$p" | jq -r '.think')" "true" "think:true when OLA_THINK=1"
+}
+run_test "_ollama_chat_payload sets think:true when OLA_THINK=1" test_ollama_payload_think_on
+
 # --- keep_alive wiring (don't unload a peer's pinned Ollama runner) -----------
 test_ollama_payload_no_keepalive() {
     # 2-arg call (mola/decompose) must NOT emit keep_alive — unchanged behavior.
