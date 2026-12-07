@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The version here tracks the **project/repo** as a whole. The `chati` CLI also
 carries its own internal version (shown by `chati --version`).
 
+## [1.48.0] - 2026-12-07
+
+### Changed
+- **The `/web` router and the decomposer use structured outputs and skip
+  thinking.** Both one-shots used to depend on the model formatting plain text,
+  which a chatty or reasoning model breaks. Now the router pins Ollama's `format`
+  to an enum (`"SEARCH"`/`"DIRECT"`) so the reply can't drift out of shape, and
+  the decomposer pins a `{queries:[...]}` object and reads the array with `jq`
+  (falling back to line parsing if a model ignores the schema, so it never
+  breaks). Both, plus autorename and compress, now set `OLA_THINK=0`, so a
+  reasoning model like gemma4 no longer burns ~1700 extra tokens and 6-8x the
+  latency to produce a one-word decision or a keyword list. New env `OLA_FORMAT`
+  threads a JSON schema through `_ollama_chat_payload`; it is emitted only when
+  set, so every other one-shot is byte-for-byte unchanged. These meta calls set
+  `OLA_THINK`/`OLA_FORMAT` locally, so an interactive `/think` never leaks into
+  the router or the decomposer.
+
 ## [1.47.0] - 2026-12-04
 
 ### Changed
