@@ -1319,6 +1319,24 @@ test_ollama_payload_think_on() {
 }
 run_test "_ollama_chat_payload sets think:true when OLA_THINK=1" test_ollama_payload_think_on
 
+# --- format wiring (structured outputs: router enum, decompose queries) --------
+test_ollama_payload_format_unset() {
+    # OLA_FORMAT unset -> no format key (every non-meta one-shot is unchanged).
+    local OLA_FORMAT; unset OLA_FORMAT
+    local p; p=$(_payload "m1" "hello")
+    assert_eq "$(printf '%s' "$p" | jq -r 'has("format")')" "false" "no format key when OLA_FORMAT unset"
+}
+run_test "_ollama_chat_payload omits format when OLA_FORMAT unset" test_ollama_payload_format_unset
+
+test_ollama_payload_format_enum() {
+    # OLA_FORMAT set -> format carries the parsed JSON schema (the router's enum).
+    local OLA_FORMAT='{"type":"string","enum":["SEARCH","DIRECT"]}'
+    local p; p=$(_payload "m1" "hello")
+    assert_eq "$(printf '%s' "$p" | jq -c '.format.enum')" '["SEARCH","DIRECT"]' "format.enum carried through" \
+        && assert_eq "$(printf '%s' "$p" | jq -r '.format | type')" "object" "format is a JSON object, not a string"
+}
+run_test "_ollama_chat_payload sets format from OLA_FORMAT" test_ollama_payload_format_enum
+
 # --- keep_alive wiring (don't unload a peer's pinned Ollama runner) -----------
 test_ollama_payload_no_keepalive() {
     # 2-arg call (mola/decompose) must NOT emit keep_alive — unchanged behavior.

@@ -767,6 +767,13 @@ _ollama_chat_payload() {
         if [[ "$OLA_THINK" == 1 ]]; then a+=(--argjson tk true); else a+=(--argjson tk false); fi
         f+=', think:$tk'
     fi
+    # Structured outputs (Ollama's `format`): when OLA_FORMAT holds a JSON schema
+    # (or the string "json"), Ollama constrains the reply to match it. The meta
+    # callers use this so a reply can't drift out of shape: the /web router pins
+    # an enum ("SEARCH"/"DIRECT") and the decomposer pins a {queries:[...]} object,
+    # which kills the free-text parsing that a chatty or reasoning model breaks.
+    # Emitted only when set, so every other one-shot stays byte-for-byte the same.
+    if [[ -n "${OLA_FORMAT:-}" ]]; then a+=(--argjson fmt "$OLA_FORMAT"); f+=', format:$fmt'; fi
     if [[ -n "$num_ctx" ]]; then a+=(--argjson nc "$num_ctx"); f+=', options:{num_ctx:$nc}'; fi
     if [[ -n "$keep_alive" ]]; then
         if [[ "$keep_alive" =~ ^-?[0-9]+$ ]]; then a+=(--argjson ka "$keep_alive")
