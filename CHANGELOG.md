@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 The version here tracks the **project/repo** as a whole. The `chati` CLI also
 carries its own internal version (shown by `chati --version`).
 
+## [1.48.4] - 2026-12-09
+
+### Fixed
+- **A value flag given last no longer hangs chati.** `chati --search --max`,
+  `chati -p --model`, `-pf`/`--prompt-file`, `--num-ctx` and `--keep-alive` with
+  nothing after them ran `shift 2` with one argument left, which fails without
+  shifting, so the parser loop spun at 100% CPU until killed. A headless caller
+  that built the command from an empty variable hit this. Each now exits 2 with
+  "needs a value".
+
 ## [1.48.3] - 2026-12-09
 
 ### Fixed

@@ -30,7 +30,7 @@ if [[ -n "$_subpath" ]]; then
 fi
 unset _subpath
 
-CHATI_VERSION="1.48.3"
+CHATI_VERSION="1.48.4"
 
 show_version() { echo "chati $CHATI_VERSION"; }
 
@@ -351,7 +351,8 @@ case "${1:-}" in
         while [[ $# -gt 0 ]]; do
             case "$1" in
                 --json)   _search_json=1; shift ;;
-                --max)    export SEARXNG_MAX_RESULTS="$2"; shift 2 ;;
+                --max)    [[ $# -ge 2 ]] || { echo "chati --search: --max needs a value" >&2; exit 2; }
+                          export SEARXNG_MAX_RESULTS="$2"; shift 2 ;;
                 --max=*)  export SEARXNG_MAX_RESULTS="${1#--max=}"; shift ;;
                 --)       shift; break ;;
                 --*)      echo "chati --search: unknown flag '$1' (try: chati --help)" >&2; exit 2 ;;
@@ -427,16 +428,21 @@ case "${1:-}" in
         #                  unload a shared runner (the last request's keep_alive
         #                  wins). Env CHATI_KEEP_ALIVE overrides the default.
         shift
+        # A value flag given LAST has no $2: `shift 2` then fails without
+        # shifting and the while loop spins forever. Refuse it instead.
+        _chati_flag_needs_value() {
+            [[ $# -ge 2 ]] || { echo "chati -p: $1 needs a value (try: chati --help)" >&2; exit 2; }
+        }
         _pm_model=""; _pm_ctx=""; _pm_prompt=""; _pm_file=""; _pm_ka="${CHATI_KEEP_ALIVE:--1}"
         while [[ $# -gt 0 ]]; do
             case "$1" in
-                --model)           _pm_model="$2"; shift 2 ;;
+                --model)           _chati_flag_needs_value "$@"; _pm_model="$2"; shift 2 ;;
                 --model=*)         _pm_model="${1#--model=}"; shift ;;
-                --num-ctx)         _pm_ctx="$2"; shift 2 ;;
+                --num-ctx)         _chati_flag_needs_value "$@"; _pm_ctx="$2"; shift 2 ;;
                 --num-ctx=*)       _pm_ctx="${1#--num-ctx=}"; shift ;;
-                --keep-alive)      _pm_ka="$2"; shift 2 ;;
+                --keep-alive)      _chati_flag_needs_value "$@"; _pm_ka="$2"; shift 2 ;;
                 --keep-alive=*)    _pm_ka="${1#--keep-alive=}"; shift ;;
-                -pf|--prompt-file) _pm_file="$2"; shift 2 ;;
+                -pf|--prompt-file) _chati_flag_needs_value "$@"; _pm_file="$2"; shift 2 ;;
                 --prompt-file=*)   _pm_file="${1#--prompt-file=}"; shift ;;
                 --)                shift; _pm_prompt="$*"; break ;;
                 --*)               echo "chati -p: unknown flag '$1' (try: chati --help)" >&2; exit 2 ;;
