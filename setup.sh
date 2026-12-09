@@ -249,7 +249,22 @@ fi
 # then cleanly removed. Deliberately does NOT touch the apt packages (jq, curl,
 # ollama, …): those are shared with the rest of the system and removing them is
 # out of scope for this project's installer.
+
+# The data home chati itself uses, resolved the way lib_chat.sh does: a value
+# from .env or the environment, else $XDG_DATA_HOME/chati, else
+# ~/.local/share/chati. The old hard-coded fallback missed XDG_DATA_HOME and a
+# CHATI_DATA_HOME set in .env, so --remove-all left that data behind (#127).
+chati_data_home() {
+    local d=""
+    if [[ -f "$REPO_ROOT/.env" ]]; then
+        # shellcheck disable=SC1091
+        d=$( source "$REPO_ROOT/.env" >/dev/null 2>&1; printf '%s' "${CHATI_DATA_HOME:-}" ) || d=""
+    fi
+    printf '%s\n' "${d:-${CHATI_DATA_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/chati}}"
+}
+
 remove_all() {
+    local data_home; data_home="$(chati_data_home)"
     # `|| true`: with Ollama stopped (the normal state after `chati --stop`)
     # `ollama list` fails, and under `set -euo pipefail` that used to end the
     # script right here, silently, before the confirmation was even printed.
@@ -267,8 +282,9 @@ remove_all() {
     echo "     • Autostart agent:  old pre-1.36 systemd user units, if any"
     echo "     • Repo state:       .env, .active_ollama_model.txt, .web_cache,"
     echo "                         conversation_histories/, ola_chat/instances/"
-    echo "     • User data home:   ${CHATI_DATA_HOME:-$HOME/.local/share/chati}"
-    echo "                         (saved sessions, active-session pointer, settings)"
+    echo "     • User data home:   $data_home"
+    echo "                         (saved sessions, per-terminal buffers, model choice,"
+    echo "                          settings, fine-tune logs)"
     echo "     • Ollama models:    all pulled models${models:+ ($(printf '%s' "$models" | paste -sd, -))}"
     echo "   (The repo code and apt packages are NOT removed.)"
 
@@ -345,7 +361,11 @@ remove_all() {
            "$REPO_ROOT/.web_cache" "$REPO_ROOT/ola_chat/instances"
     rm -rf "$REPO_ROOT/conversation_histories"/* 2>/dev/null || true
     # Stable data home (1.10+): saved sessions, active-session pointer, settings.
-    rm -rf "${CHATI_DATA_HOME:-$HOME/.local/share/chati}"
+    # Never rm -rf a data home that points at / or at the home directory itself.
+    case "${data_home%/}" in
+        ""|"${HOME%/}") warn "Data home is '$data_home'; not removing it." ;;
+        *) rm -rf "$data_home" ;;
+    esac
     ok "Apps and local state removed"
 
     printf '\n\033[1;32m✅ Removed. The apt packages were left intact.\033[0m\n'
@@ -405,7 +425,7 @@ if [[ "$REMOVE_SEARXNG" -eq 1 ]]; then remove_searxng; fi
 # a timestamped logfile. The console scrolls and callers often pipe us through
 # `tail`, so the early steps — including which models got pulled and by which
 # step — used to be unrecoverable after the fact. The log keeps all of it.
-# Uninstalls are intentionally NOT logged here (remove_all wipes ~/logs).
+# Uninstalls are intentionally NOT logged here (remove_all deletes these logs).
 # When re-exec'd under sudo (a /opt system install), $HOME is /root and its logs
 # are unreadable by the human who ran the install. Write the log in the invoking
 # user's home instead, so `chati --install` output stays reachable.
@@ -635,7 +655,7 @@ if [[ "$WANT_PULL" -eq 0 ]]; then
         # install nothing, so if the saved active model isn't present, fall to the
         # first installed chat model (skip embedders, which can't chat). Without
         # this, chati started pointed at a model that was never pulled on this box.
-        active_file="${CHATI_DATA_HOME:-$HOME/.local/share/chati}/.active_ollama_model.txt"
+        active_file="$(chati_data_home)/.active_ollama_model.txt"
         mkdir -p "$(dirname "$active_file")" 2>/dev/null
         current="$(cat "$active_file" 2>/dev/null || true)"
         if ! installed_models | grep -qxF "$current"; then
@@ -661,7 +681,7 @@ else
     # the GLOBAL model file chati actually reads — $CHATI_DATA_HOME, not the repo
     # dir (data moved out of the checkout in 1.10). Writing it under $REPO_ROOT
     # made `setup.sh --model X` print "Set active model" while changing nothing.
-    active_file="${CHATI_DATA_HOME:-$HOME/.local/share/chati}/.active_ollama_model.txt"
+    active_file="$(chati_data_home)/.active_ollama_model.txt"
     mkdir -p "$(dirname "$active_file")" 2>/dev/null
     current="$(cat "$active_file" 2>/dev/null || true)"
     if ! installed_models | grep -qxF "$current"; then
