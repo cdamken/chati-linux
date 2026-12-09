@@ -1240,6 +1240,20 @@ test_prompt_bad_keepalive() {
 }
 run_test "chati -p rejects an invalid --keep-alive" test_prompt_bad_keepalive
 
+# A value flag given LAST used to spin forever: `shift 2` with one argument
+# left fails without shifting. Each must exit 2 with a message, and fast. The
+# perl alarm turns a regression into a failure (rc 142) instead of a hung suite.
+test_value_flag_without_value_exits() {
+    local args out rc
+    for args in "--search --max" "-p --model" "-p -pf" "-p --num-ctx" "-p --keep-alive"; do
+        # shellcheck disable=SC2086  # word-split on purpose: one flag per word
+        out=$(perl -e 'alarm 10; exec @ARGV' "$PROJECT_DIR/chati" $args 2>&1 </dev/null); rc=$?
+        assert_eq "$rc" "2" "chati $args exits 2 instead of hanging" || return 1
+        assert_match "$out" "needs a value" "chati $args says the flag needs a value" || return 1
+    done
+}
+run_test "a value flag given last exits 2 instead of hanging" test_value_flag_without_value_exits
+
 test_search_json_wiring() {
     local blk; blk=$(awk '/^    --search\)/,/^        ;;/' "$_CHATI_BIN")
     printf '%s' "$blk" | grep -q 'export SEARXNG_OUTPUT=json' \
