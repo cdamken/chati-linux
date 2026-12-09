@@ -250,13 +250,19 @@ fi
 # ollama, …): those are shared with the rest of the system and removing them is
 # out of scope for this project's installer.
 remove_all() {
+    # `|| true`: with Ollama stopped (the normal state after `chati --stop`)
+    # `ollama list` fails, and under `set -euo pipefail` that used to end the
+    # script right here, silently, before the confirmation was even printed.
+    # List the LOCAL server, the same one the removal below targets, so the
+    # confirmation never shows a remote's models (chati#113).
     local models=""
-    command -v ollama >/dev/null 2>&1 && models="$(ollama list 2>/dev/null | tail -n +2 | awk '{print $1}')"
+    command -v ollama >/dev/null 2>&1 \
+        && models="$(OLLAMA_HOST=localhost:11434 ollama list 2>/dev/null | tail -n +2 | awk '{print $1}')" || true
 
     echo "🧹 --remove-all will DELETE the following (the apt packages are kept):"
     echo "     • OpenWebUI:        ~/openwebui"
     echo "     • Local SearXNG:    ~/searxng"
-    echo "     • Logs:             ~/logs"
+    echo "     • Logs:             chati, ollama, searxng and webui logs in ~/logs"
     echo "     • PATH link:        chati (~/.local/bin and /usr/local/bin; plus any old ailocal leftover)"
     echo "     • Autostart agent:  old pre-1.36 systemd user units, if any"
     echo "     • Repo state:       .env, .active_ollama_model.txt, .web_cache,"
@@ -288,7 +294,7 @@ remove_all() {
         # OLLAMA_HOST, so without this a user pointed at a remote (via /host or
         # .env) could have --remove-all delete models on that REMOTE box while
         # uninstalling locally. The health check above already targets localhost.
-        local to_rm; to_rm="$(OLLAMA_HOST=localhost:11434 ollama list 2>/dev/null | tail -n +2 | awk '{print $1}')"
+        local to_rm; to_rm="$(OLLAMA_HOST=localhost:11434 ollama list 2>/dev/null | tail -n +2 | awk '{print $1}')" || true
         if [[ -n "$to_rm" ]]; then
             printf '%s\n' "$to_rm" | while read -r m; do [[ -n "$m" ]] && OLLAMA_HOST=localhost:11434 ollama rm "$m" >/dev/null 2>&1 || true; done
             ok "Models removed ($(printf '%s' "$to_rm" | paste -sd, -))"
@@ -329,7 +335,12 @@ remove_all() {
     ok "chati config cleared"
 
     step "Removing installed apps and state"
-    rm -rf "$HOME/openwebui" "$HOME/searxng" "$HOME/logs"
+    rm -rf "$HOME/openwebui" "$HOME/searxng"
+    # ~/logs is a shared, generic directory: remove only the files chati and its
+    # services write there, then the directory itself if that left it empty.
+    rm -f "$HOME/logs/chati.log" "$HOME/logs/ollama.log" "$HOME/logs/searxng.log" \
+          "$HOME/logs/webui.log" "$HOME/logs/webui_upgrade.log" "$HOME"/logs/chati_install_*.log
+    rmdir "$HOME/logs" 2>/dev/null || true
     rm -rf "$REPO_ROOT/.env" "$REPO_ROOT/.active_ollama_model.txt" \
            "$REPO_ROOT/.web_cache" "$REPO_ROOT/ola_chat/instances"
     rm -rf "$REPO_ROOT/conversation_histories"/* 2>/dev/null || true
